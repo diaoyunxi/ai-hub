@@ -26,7 +26,7 @@
 
     <div class="setup-badge"><span class="pulse-dot"></span> 首次运行 · 需要完成配置</div>
     <h1 class="login-title">设置管理密码</h1>
-    <p class="login-sub">服务已监听并可远程访问，先设置一个密码来保护管理台与统一入口</p>
+    <p class="login-sub">首次运行，请设置密码以保护管理台与统一入口</p>
 
     <form id="setupForm" autocomplete="off">
       <div class="field" id="pwdField">
@@ -51,20 +51,6 @@
       </button>
     </form>
 
-    <div class="setup-notes">
-      <div class="setup-note">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
-        <div><strong>远程 WebUI</strong><span>浏览器访问监听端口即可打开同一套管理台，无需额外前端服务</span></div>
-      </div>
-      <div class="setup-note">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-        <div><strong>密码仅存摘要</strong><span>写入 config.toml 的 password_sha256，不会产生明文密码文件</span></div>
-      </div>
-      <div class="setup-note">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h10M4 17h7"/><path d="M18 15l3 3-3 3"/></svg>
-        <div><strong>远程调用 /v1</strong><span>默认同样受保护，登录后用返回的 token 作 Bearer 调用；公网建议置于 HTTPS 反代之后</span></div>
-      </div>
-    </div>
     <div class="login-foot">AI Hub · 单端口聚合网关</div>
   </div>
 </main>
