@@ -14,7 +14,8 @@
 - **单端口统一服务**：`/v1/models`、`/v1/chat/completions`（含 SSE 流式转发）
 - **模型别名重写**：对外名 = `@提供商名/原模型名`，原模型名里的 `/` 原样保留
 - **多提供商管理**：增删改查、启停、连通性测试、批量操作、拖拽排序，改动即时写回 `config.toml`
-- **登录密码**：可选的管理台密码（明文或 sha256 摘要）、会话 Cookie、登录页与退出登录
+- **默认启用登录密码**：首次运行强制引导 `/setup` 设置密码，sha256 摘要落盘，会话 Cookie + 退出登录
+- **WebUI 即服务本身**：浏览器直接访问监听端口就能打开同一套管理台，无需额外前端进程或端口；默认监听 `0.0.0.0`，适配局域网/远程访问
 - **可观测**：请求统计、时间趋势、提供商分布、最近活动
 - **液态玻璃管理台**：浅色/深色双主题、双 Tab、响应式、完整组件与状态体系（内嵌进二进制，无需额外前端服务）
 
@@ -34,54 +35,49 @@
 cargo run --release          # 或 cargo run
 ```
 
-启动后：
+首次运行会生成 `config.toml`（含三家示例提供商，`enabled = false`），并进入**首次设置模式**：
 
-- 管理台：`http://127.0.0.1:3000/`
-- 模型列表：`http://127.0.0.1:3000/v1/models`
-- 对话接口：`http://127.0.0.1:3000/v1/chat/completions`
+1. 浏览器打开 `http://127.0.0.1:3000/`，自动跳转到 `/setup` 首次设置页
+2. 设置至少 8 位、含字母与数字的密码 → 写入 `config.toml` 的 `password_sha256` 并 `setup_completed = true`
+3. 自动签发会话、进入管理台；此后访问 `/` 需登录（`/login`）
 
-首次运行若没有配置文件会自动生成带三家示例提供商的 `config.toml`（默认 `enabled = false`，避免误发请求），也可 `cp config.example.toml config.toml`。填好 `api_key` 并在管理台启用即可。可用 `AI_HUB_CONFIG=/path/to/config.toml` 指定配置路径。
+未设置完成前，除 `/setup`、登录与静态资源外的所有业务接口都返回 503，避免服务暴露在无密码状态。也可在终端用 `AI_HUB_INIT_PASSWORD='YourPass123' cargo run` 一次性完成无人值守配置。
 
-> `config.toml` 已被 `.gitignore` 排除（会含 API Key 与登录密码），仓库只提交 `config.example.toml`。
+> `config.toml` 已被 `.gitignore` 排除（会含 API Key 与密码摘要），仓库只提交 `config.example.toml`；可用 `AI_HUB_CONFIG=/path/to/config.toml` 指定路径。
 
-调用示例：
-
-```bash
-curl http://127.0.0.1:3000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "@qwen/qwen/qwen3.5plus",
-    "messages": [{"role":"user","content":"你好"}],
-    "stream": true
-  }'
-```
-
-## 登录密码
-
-在 `config.toml` 里填 `[auth]` 段即可启用管理台登录：
+## 登录密码与首次设置
 
 ```toml
 [auth]
-password = "your-password"        # 明文，简单直接
-# 或改用摘要，避免配置文件出现明文：
-# echo -n 'your-password' | sha256sum
-password_sha256 = ""
-protect_v1 = false               # 是否连 /v1 统一入口一起保护
-session_ttl_secs = 86400        # 会话有效期（秒）
+password = ""                  # 明文，优先级低于 password_sha256
+password_sha256 = ""           # 首次设置写入的摘要，避免明文
+protect_v1 = true              # 远程可访问时默认连 /v1 一起保护
+session_ttl_secs = 86400       # 会话有效期（秒）
+setup_completed = false        # 首次设置完成后自动置 true
 ```
 
-- 两个密码字段都留空 = 不启用登录（保持旧行为）；`password_sha256` 优先于 `password`
-- 启用后访问 `/` 会跳转到 `/login` 登录页；`/api/*` 未登录返回 401，前端自动跳回登录页
-- 登录成功后下发 `HttpOnly; SameSite=Lax` 会话 Cookie，服务端内存保存会话并按 `session_ttl_secs` 过期；侧栏底部有「退出登录」
-- **默认只保护管理台**，`/v1/models` 与 `/v1/chat/completions` 仍可自由调用，不破坏统一入口；设 `protect_v1 = true` 后，脚本可用登录响应里的 `token` 作为 `Authorization: Bearer <token>` 调用
+- 密码要求 ≥8 位且含字母与数字；`POST /api/setup` 只允许调用一次（在写锁内检查，避免并发绕过）
+- 认证配置每次请求从共享配置读取，首次设置写完立即生效，无需重启
+- 登录成功下发 `HttpOnly; SameSite=Lax` 会话 Cookie（HTTPS 反代下自动追加 `Secure`），服务端内存保存会话并按 TTL 过期；侧栏底部可退出登录
+- `password_sha256` 优先于 `password`；手工清空两个密码字段可关闭登录（不建议在公网这么做）
+
+## 远程 / WebUI 访问
+
+**浏览器直接访问监听端口就是管理台**：前端静态资源编译期内嵌进二进制，`/` 与 `/api` 同源，不需要另起前端服务或端口。默认 `host = "0.0.0.0"`，局域网设备用 `http://<本机IP>:3000/` 即可打开同一套 UI；启动日志会打印本机与局域网地址。
+
+- 只想本机访问：把 `host` 改为 `127.0.0.1`，或运行时 `AI_HUB_HOST=127.0.0.1 AI_HUB_PORT=8080 cargo run`（不写回配置文件）
+- 前端所有请求走相对路径，图表、SSE 流式、拓扑动画、响应式布局在任意 host/port 下表现一致；CORS 允许任意来源调用 `/api` 与 `/v1`
+- `protect_v1 = true` 时远程脚本用登录返回的 token 作 Bearer 调用，浏览器 UI 用 Cookie；OpenAI 兼容客户端可把 token 当作 API Key 填入
 
 ```bash
 TOKEN=$(curl -s http://127.0.0.1:3000/api/login \
-  -H "Content-Type: application/json" -d '{"password":"your-password"}' | jq -r .token)
-curl http://127.0.0.1:3000/v1/models -H "Authorization: Bearer $TOKEN"
+  -H "Content-Type: application/json" -d '{"password":"YourPass123"}' | jq -r .token)
+curl http://192.168.1.10:3000/v1/chat/completions \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"model":"@qwen/qwen/qwen3.5plus","messages":[{"role":"user","content":"你好"}]}'
 ```
 
-> 会话 Cookie 未设 `Secure`，以便本地 `http://` 直接登录；若部署到公网，建议置于 HTTPS 反向代理之后或仅监听内网地址。
+> 局域网 `http://` 直连时密码为明文传输，且 Cookie 不加 `Secure`；部署到公网建议置于 HTTPS 反向代理之后（识别 `X-Forwarded-Proto: https` 自动加 `Secure`），并限制来源 IP。
 
 ## 配置字段
 
@@ -92,16 +88,18 @@ curl http://127.0.0.1:3000/v1/models -H "Authorization: Bearer $TOKEN"
 | `api_key` | 该提供商密钥，仅存于服务端配置文件 |
 | `models` | 需要暴露的原模型名列表，可含 `/` |
 | `enabled` / `color` / `timeout_secs` | 启用状态、UI 强调色、超时秒数 |
-| `[auth]` 段 | `password` / `password_sha256` / `protect_v1` / `session_ttl_secs`，见「登录密码」 |
+| `[server]` 段 | `host` 默认 `0.0.0.0`、`port` 默认 3000；可用 `AI_HUB_HOST` / `AI_HUB_PORT` 覆盖 |
+| `[auth]` 段 | `password` / `password_sha256` / `protect_v1` / `session_ttl_secs` / `setup_completed`，见「登录密码与首次设置」 |
 
 ## 接口一览
 
 | 接口 | 用途 |
 | --- | --- |
 | `GET /v1/models`、`POST /v1/chat/completions` | OpenAI 兼容统一入口 |
-| `GET /login` | 登录页（液态玻璃，跟随明暗主题） |
+| `GET /`、`/login`、`/setup` | 管理台 / 登录页 / 首次设置页（同款液态玻璃 UI） |
+| `POST /api/setup` | 首次运行配置密码，签发会话 |
 | `POST /api/login`、`/api/logout` | 密码登录 / 退出登录 |
-| `GET /api/auth/status` | 是否启用密码、是否保护 /v1 |
+| `GET /api/auth/status` | 是否启用密码、是否保护 /v1、是否需要首次设置 |
 | `GET/POST /api/providers` | 提供商列表 / 新增 |
 | `PUT/DELETE /api/providers/:id` | 修改 / 删除 |
 | `POST /api/providers/:id/toggle`、`:id/test` | 启停 / 连通性测试 |
@@ -121,7 +119,7 @@ curl http://127.0.0.1:3000/v1/models -H "Authorization: Bearer $TOKEN"
 
 ## 离线预览
 
-不启动 Rust 服务，直接浏览器打开 `assets/index.html` 也能预览整套 UI：前端检测不到后端时自动进入演示模式，用内置示例数据渲染图表、拓扑与表格，增删改仅在本地生效。
+不启动 Rust 服务，直接浏览器打开 `assets/index.html` 也能预览整套 UI：前端检测不到后端时自动进入演示模式，用内置示例数据渲染图表、拓扑与表格，增删改仅在本地生效。首次设置与登录只在通过服务端口访问时生效。
 
 ## 目录结构
 
@@ -139,8 +137,11 @@ ai-hub/
 └── assets/
     ├── index.html     # 管理台结构
     ├── login.html     # 登录页
+    ├── setup.html     # 首次设置页
     ├── app.css        # 液态玻璃设计系统
     └── app.js         # 交互、图表、拓扑动画
 ```
+
+仓库：https://github.com/diaoyunxi/ai-hub （公开）
 
 技术栈：Rust 2021 + axum + tokio + reqwest(rustls) + serde/toml + sha2；前端为零依赖原生 HTML/CSS/JS，编译期通过 `include_str!` 内嵌。目前仅实现 OpenAI 兼容协议（`protocol` 字段预留扩展）。

@@ -62,7 +62,10 @@
         err = $('#loginError'), btn = $('#submitBtn'), card = $('#loginCard');
 
   // 未启用密码时无需停留在此页
-  fetch('/api/auth/status').then(r => r.json()).then(d => { if (d && !d.auth_enabled) location.href = '/'; }).catch(() => {});
+  fetch('/api/auth/status').then(r => r.json()).then(d => {
+    if (d && d.setup_required) location.replace('/setup');
+    else if (d && !d.auth_enabled) location.replace('/');
+  }).catch(() => {});
 
   $('#togglePwd').onclick = () => {
     const show = input.type === 'password';

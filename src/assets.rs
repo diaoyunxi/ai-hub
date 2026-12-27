@@ -20,3 +20,7 @@ pub async fn js() -> Response {
 pub async fn login() -> Response {
     asset("text/html; charset=utf-8", include_str!("../assets/login.html"))
 }
+
+pub async fn setup() -> Response {
+    asset("text/html; charset=utf-8", include_str!("../assets/setup.html"))
+}

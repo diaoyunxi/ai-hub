@@ -1,15 +1,18 @@
 [server]
-host = "127.0.0.1"
+# 默认监听所有网卡，局域网/远程设备可直接访问 WebUI
+# 只想本机访问改为 127.0.0.1；也可用 AI_HUB_HOST / AI_HUB_PORT 覆盖
+host = "0.0.0.0"
 port = 3000
 
-# 管理台登录密码：password 或 password_sha256 任一非空即启用
-# 都留空 = 不启用登录（保持旧行为）
+# 首次运行（setup_completed = false）会强制引导到 /setup 设置密码
+# 密码以 sha256 摘要写入本文件，不会保存明文；手工清空两个密码字段可关闭登录
 [auth]
 password = ""
-# 生成摘要: echo -n '你的密码' | sha256sum
 password_sha256 = ""
-protect_v1 = false
+# 远程可访问时默认连 /v1 统一入口一起保护，登录后用返回的 token 作 Bearer 调用
+protect_v1 = true
 session_ttl_secs = 86400
+setup_completed = false
 
 [[providers]]
 id = "qwen"

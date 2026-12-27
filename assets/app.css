@@ -538,6 +538,17 @@ td { padding: var(--space-3); vertical-align: middle; }
 .login-foot { margin-top: var(--space-6); text-align: center; color: var(--color-text-muted); font-size: 11px; }
 .login-card.is-shaking { animation: shake .4s var(--ease-soft); }
 @keyframes shake { 20%, 60% { transform: translateX(-7px) } 40%, 80% { transform: translateX(7px) } }
+.setup-card { width: min(470px, 100%); }
+.setup-badge { display: inline-flex; align-items: center; gap: var(--space-2); padding: 4px var(--space-3); border-radius: var(--radius-pill); background: var(--color-warning-soft); color: var(--color-warning); font-size: 11px; margin-bottom: var(--space-4); }
+.setup-badge .pulse-dot { width: 6px; height: 6px; background: var(--color-warning); box-shadow: 0 0 0 3px var(--color-warning-soft); }
+.setup-strength { display: flex; align-items: center; gap: 5px; margin-top: var(--space-2); }
+.setup-strength i { width: 26px; height: 4px; border-radius: var(--radius-pill); background: var(--color-line); transition: background var(--dur); }
+.setup-strength span { font-size: 11px; color: var(--color-text-muted); margin-left: var(--space-2); }
+.setup-notes { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-6); }
+.setup-note { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--color-input-bg); border: 1px solid var(--color-border); }
+.setup-note > svg { width: 18px; height: 18px; flex: 0 0 18px; color: var(--color-primary); margin-top: 2px; }
+.setup-note strong { display: block; font-size: 12px; font-weight: 600; }
+.setup-note span { display: block; font-size: 11px; color: var(--color-text-muted); line-height: 1.5; }
 
 /* ---------- 13. 动效 ---------- */
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -16,8 +16,9 @@
       const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
       let data = null;
       try { data = await res.json(); } catch (_) { /* 非 JSON */ }
-      // 会话失效：跳转登录页，挂起当前调用链等待页面切换
+      // 会话失效 / 首次未完成设置：跳转对应页面，挂起当前调用链等待页面切换
       if (res.status === 401) { location.replace('/login'); return new Promise(() => {}); }
+      if (data && data.setup_url) { location.replace(data.setup_url); return new Promise(() => {}); }
       if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
       return data || {};
     } catch (e) {
@@ -722,25 +723,28 @@
 请求体中的 model 填别名，网关自动去掉 <b>@qwen/</b> 前缀、
 还原为 <b>qwen/qwen3.5plus</b>，携带该提供商密钥转发到其 Base URL；
 响应与 SSE 流中的 model 字段会被改写回别名。</pre>
-      <pre class="docs-code"># 模型列表
-curl http://127.0.0.1:3000/v1/models
+      <pre class="docs-code"># 登录获取 token（浏览器 UI 用会话 Cookie）
+TOKEN=$(curl -s /api/login -H "Content-Type: application/json" \\
+  -d '{"password":"你的密码"}' | jq -r .token)
 
-# 对话（流式加 "stream": true）
-curl http://127.0.0.1:3000/v1/chat/completions \\
-  -H "Content-Type: application/json" \\
+# 模型列表 / 对话（默认 protect_v1 = true，需 Bearer token）
+curl /v1/models -H "Authorization: Bearer $TOKEN"
+curl /v1/chat/completions \\
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
   -d '{
     "model": "@qwen/qwen/qwen3.5plus",
-    "messages": [{"role":"user","content":"你好"}]
+    "messages": [{"role":"user","content":"你好"}],
+    "stream": true
   }'
 
-# 管理接口（启用密码后需先登录）
-POST       /api/login | /api/logout
+# 管理接口（同源请求自动携带会话 Cookie）
+POST       /api/setup | /api/login | /api/logout
 GET        /api/auth/status
 GET/POST   /api/providers
 PUT/DELETE /api/providers/:id
 POST       /api/providers/:id/toggle | /test
 GET        /api/stats | /api/activity</pre>
-      <p class="card__sub">配置保存在 config.toml，可通过环境变量 AI_HUB_CONFIG 指定路径。管理台所有改动即时落盘。</p>`,
+      <p class="card__sub">配置保存在 config.toml，可通过 AI_HUB_CONFIG 指定路径，管理台改动即时落盘。默认监听 0.0.0.0，浏览器直接访问端口即可打开同一套 WebUI；远程调用请用上面的 Bearer token，公网部署建议置于 HTTPS 反代之后。</p>`,
       buttons:[{ label:'知道了', variant:'btn--primary', loading:false, onClick:()=>closeModal(true) }] });
   }
 
@@ -755,6 +759,7 @@ GET        /api/stats | /api/activity</pre>
   }
   async function loadAll() {
     const status = await api('/api/auth/status').catch(() => null);
+    if (status && status.setup_required) { location.replace('/setup'); return; }
     $('#logoutWrap').hidden = !(status && status.auth_enabled);
     const res = await api('/api/providers');
     if (res && res.data) { S.providers = res.data; S.online = true; }

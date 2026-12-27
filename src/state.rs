@@ -76,10 +76,9 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
-        let auth = AuthState::new(config.auth.clone());
         Self {
             config: Arc::new(RwLock::new(config)),
-            auth,
+            auth: AuthState::new(),
             metrics: Arc::new(Mutex::new(Metrics::default())),
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))

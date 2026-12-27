@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-fn default_host() -> String { "127.0.0.1".into() }
+/// 默认监听所有网卡，局域网/远程设备可直接访问 WebUI
+fn default_host() -> String { "0.0.0.0".into() }
 fn default_port() -> u16 { 3000 }
 fn default_true() -> bool { true }
 fn default_protocol() -> String { "openai".into() }
@@ -23,8 +24,25 @@ impl Default for ServerConfig {
 
 fn default_session_ttl() -> u64 { 86400 }
 
-/// 管理台登录密码。password / password_sha256 任一非空即启用登录；
-/// 两者都为空时保持旧行为（管理台无需登录）。
+pub fn sha256_hex(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    h.finalize().iter().map(|b| format!("{:02x}", *b)).collect()
+}
+
+/// 首次设置密码的最低要求：至少 8 位，含字母与数字
+pub fn validate_password(p: &str) -> Result<(), String> {
+    if p.len() < 8 { return Err("密码至少 8 位".into()); }
+    if p.len() > 128 { return Err("密码不能超过 128 位".into()); }
+    if !p.chars().any(|c| c.is_ascii_alphabetic()) || !p.chars().any(|c| c.is_ascii_digit()) {
+        return Err("密码需同时包含字母与数字".into());
+    }
+    Ok(())
+}
+
+/// 登录密码。首次运行 setup_completed=false 时强制走 WebUI 首次设置向导；
+/// 完成后写入 password_sha256 并置 true。手工清空两个密码字段可关闭登录。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AuthConfig {
@@ -32,29 +50,33 @@ pub struct AuthConfig {
     pub password: String,
     /// 密码的 sha256 十六进制摘要，避免配置文件出现明文
     pub password_sha256: String,
-    /// 是否连 /v1 统一入口一起保护（默认只保护管理台与 /api）
+    /// 是否连 /v1 统一入口一起保护；远程可访问时默认开启
+    #[serde(default = "default_true")]
     pub protect_v1: bool,
     /// 登录会话有效期（秒）
     #[serde(default = "default_session_ttl")]
     pub session_ttl_secs: u64,
+    /// 是否已完成首次密码设置
+    pub setup_completed: bool,
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
-        Self { password: String::new(), password_sha256: String::new(), protect_v1: false, session_ttl_secs: default_session_ttl() }
+        Self {
+            password: String::new(), password_sha256: String::new(),
+            protect_v1: true, session_ttl_secs: default_session_ttl(),
+            setup_completed: false,
+        }
     }
 }
 
 impl AuthConfig {
     pub fn enabled(&self) -> bool { !self.password.is_empty() || !self.password_sha256.is_empty() }
+    pub fn setup_required(&self) -> bool { !self.setup_completed }
     /// 校验输入密码；对 sha256 摘要使用小写十六进制比较
     pub fn verify(&self, input: &str) -> bool {
         if !self.password_sha256.is_empty() {
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            h.update(input.as_bytes());
-            let hex: String = h.finalize().iter().map(|b| format!("{:02x}", *b)).collect();
-            return hex.eq_ignore_ascii_case(self.password_sha256.trim());
+            return sha256_hex(input).eq_ignore_ascii_case(self.password_sha256.trim());
         }
         !self.password.is_empty() && input == self.password
     }
@@ -159,7 +181,13 @@ impl Config {
             return Ok(cfg);
         }
         let text = std::fs::read_to_string(path)?;
-        Ok(toml::from_str(&text)?)
+        let mut cfg: Config = toml::from_str(&text)?;
+        // 旧版本配置已设置密码但没有 setup_completed 字段：视为已完成首次设置
+        if !cfg.auth.setup_completed && cfg.auth.enabled() {
+            cfg.auth.setup_completed = true;
+            cfg.save_to(path)?;
+        }
+        Ok(cfg)
     }
 
     pub fn save(&self) -> anyhow::Result<()> { self.save_to(&Self::path()) }
@@ -170,6 +198,17 @@ impl Config {
             if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
         }
         std::fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// 首次设置：写入 sha256 摘要并落盘，之后所有请求都要求登录
+    pub fn complete_setup(&mut self, password: &str) -> anyhow::Result<()> {
+        if self.auth.setup_completed { anyhow::bail!("首次设置已完成"); }
+        validate_password(password).map_err(anyhow::Error::msg)?;
+        self.auth.password_sha256 = sha256_hex(password);
+        self.auth.password.clear();
+        self.auth.setup_completed = true;
+        self.save()?;
         Ok(())
     }
 
