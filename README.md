@@ -157,7 +157,7 @@ curl http://192.168.1.10:3000/v1/chat/completions \
 推送到 `main`（或手动触发）时 `.github/workflows/ci.yml` 会执行三件事：
 
 - **build**：Linux / macOS / Windows 三平台 `cargo build --release`，产物命名 `ai-hub-<短哈希>-<target>`
-- **release**：以本次提交哈希 `${{ github.sha }}` 作为 tag 与版本号创建 Release，并上传全部平台可执行文件
+- **release**：以本次提交哈希 `${{ github.sha }}` 作为 tag 与版本号创建 Release，并上传全部平台可执行文件（用 `gh` CLI 幂等处理，重跑不会因版本已存在而失败）
 - **screenshots**：运行 `scripts/capture_screenshots.py`，用无头 Chrome 渲染 15 个界面状态（明暗主题、双 Tab、表单弹窗、组件画廊、接口说明、登录、首次设置、移动端），输出到 `screenshots/` 直接替换现有图片，再以 `[skip ci]` 提交回仓库
 
 截图提交同时受两重保护不会触发 CI：commit message 含 `[skip ci]`（GitHub Actions 官方跳过标记），且 `GITHUB_TOKEN` 发起的推送本身不会触发新工作流。本地也可自行刷新素材：

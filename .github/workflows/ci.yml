@@ -70,20 +70,24 @@ jobs:
           merge-multiple: true
       - name: List assets
         run: ls -lh dist
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.sha }}
-          target_commitish: ${{ github.sha }}
-          name: AI Hub ${{ github.sha }}
-          body: |
-            自动构建版本，版本号即本次提交哈希 `${{ github.sha }}`。
-
-            资产说明：`ai-hub-<短哈希>-<平台>` 为各平台可执行文件（Linux / macOS / Windows）。
-            首次运行会引导设置登录密码，详见 README。
-          draft: false
-          prerelease: false
-          fail_on_unmatched_files: true
-          files: dist/*
+      # 版本号/标签 = 本次提交哈希；用 gh CLI 幂等处理，重跑不会因 release 已存在而失败
+      - name: Create release (version = commit sha)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.sha }}
+        run: |
+          NOTES="自动构建版本，版本号即本次提交哈希 \`$TAG\`。
+          资产说明：\`ai-hub-<短哈希>-<平台>\` 为各平台可执行文件（Linux / macOS / Windows）。
+          首次运行会引导设置登录密码，详见 README。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "AI Hub $TAG" \
+              --notes "$NOTES" \
+              --latest
+          fi
 
   # ---------------------------------------------------------------
   # 2. 用无头浏览器把所有界面截图，替换 screenshots/ 里的现有图片
