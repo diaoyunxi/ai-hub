@@ -72,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/activity", get(handlers::activity))
         .layer(middleware::from_fn_with_state(st.clone(), auth::guard))
         .layer(cors)
-        .with_state(st);
+        .with_state(st.clone());
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let port = listener.local_addr()?.port();
