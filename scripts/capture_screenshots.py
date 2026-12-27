@@ -58,6 +58,19 @@ def find_chrome(explicit=None):
     sys.exit("未找到 Chrome/Chromium，请用 --chrome 指定路径")
 
 
+def check_cjk_fonts():
+    """系统无中文字体时直接报错，避免静默产出豆腐块截图。
+    fc-list 仅存在于 Linux；CI 的 ubuntu runner 已安装 CJK 字体。"""
+    if not shutil.which("fc-list"):
+        return
+    r = subprocess.run(["fc-list", ":lang=zh", "family"],
+                       capture_output=True, text=True)
+    if not r.stdout.strip():
+        sys.exit("未检测到中文字体，截图会出现方块字；"
+                 "请先安装 fonts-noto-cjk / fonts-wqy-microhei")
+    print(f"中文字体自检通过（{len(r.stdout.strip().splitlines())} 个族）")
+
+
 def build_page(source, inject, tmp):
     html = (ASSETS / source).read_text(encoding="utf-8")
     html = html.replace('href="app.css"', f'href="file://{ASSETS / "app.css"}"')
@@ -74,6 +87,7 @@ def main():
     args = ap.parse_args()
 
     chrome = find_chrome(args.chrome)
+    check_cjk_fonts()
     out = (ROOT / args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     # 直接替换现有图片

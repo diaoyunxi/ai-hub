@@ -158,7 +158,7 @@ curl http://192.168.1.10:3000/v1/chat/completions \
 
 - **build**：Linux / Windows 两平台 `cargo build --release`，产物命名 `ai-hub-<短哈希>-<target>`
 - **release**：版本号即本次提交哈希 `${{ github.sha }}`，tag 为 `v<提交哈希>`（GitHub 禁止纯 40 位十六进制作 tag），上传全部平台可执行文件；用 `gh` CLI 幂等处理，重跑不会因版本已存在而失败
-- **screenshots**：运行 `scripts/capture_screenshots.py`，用无头 Chrome 渲染 15 个界面状态（明暗主题、双 Tab、表单弹窗、组件画廊、接口说明、登录、首次设置、移动端），输出到 `screenshots/` 直接替换现有图片，再以 `[skip ci]` 提交回仓库
+- **screenshots**：先安装 CJK 字体（Ubuntu runner 默认无中文字体，会导致截图出现方块字），再运行 `scripts/capture_screenshots.py`，用无头 Chrome 渲染 15 个界面状态（明暗主题、双 Tab、表单弹窗、组件画廊、接口说明、登录、首次设置、移动端），输出到 `screenshots/` 直接替换现有图片，最后以 `[skip ci]` 提交回仓库。脚本启动时会用 `fc-list` 自检中文字体，缺失则直接报错
 
 截图提交同时受两重保护不会触发 CI：commit message 含 `[skip ci]`（GitHub Actions 官方跳过标记），且 `GITHUB_TOKEN` 发起的推送本身不会触发新工作流。本地也可自行刷新素材：
 
