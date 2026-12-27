@@ -23,9 +23,6 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             exe: ""
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            exe: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: ".exe"
@@ -77,7 +74,7 @@ jobs:
           TAG: ${{ github.sha }}
         run: |
           NOTES="自动构建版本，版本号即本次提交哈希 \`$TAG\`。
-          资产说明：\`ai-hub-<短哈希>-<平台>\` 为各平台可执行文件（Linux / macOS / Windows）。
+          资产说明：\`ai-hub-<短哈希>-<平台>\` 为各平台可执行文件（Linux / Windows）。
           首次运行会引导设置登录密码，详见 README。"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
