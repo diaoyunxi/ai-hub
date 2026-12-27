@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 截图回写提交带 [skip ci]，且 GITHUB_TOKEN 的推送本身不触发新工作流，不会循环
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------
+  # 1. 构建并上传资产文件作为一个版本，版本号 = 本次提交哈希
+  # ---------------------------------------------------------------
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            exe: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        shell: bash
+        run: cargo build --release
+      - name: Package asset
+        shell: bash
+        env:
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p dist
+          NAME="ai-hub-${SHORT_SHA:0:7}-${{ matrix.target }}${{ matrix.exe }}"
+          cp "target/release/ai-hub${{ matrix.exe }}" "dist/$NAME"
+          echo "ASSET_NAME=$NAME" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: release ${{ github.sha }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: List assets
+        run: ls -lh dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.sha }}
+          target_commitish: ${{ github.sha }}
+          name: AI Hub ${{ github.sha }}
+          body: |
+            自动构建版本，版本号即本次提交哈希 `${{ github.sha }}`。
+
+            资产说明：`ai-hub-<短哈希>-<平台>` 为各平台可执行文件（Linux / macOS / Windows）。
+            首次运行会引导设置登录密码，详见 README。
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: dist/*
+
+  # ---------------------------------------------------------------
+  # 2. 用无头浏览器把所有界面截图，替换 screenshots/ 里的现有图片
+  #    该提交以 [skip ci] 回写，不触发 CI；图片作为 README.md 素材
+  # ---------------------------------------------------------------
+  screenshots:
+    name: capture screenshots
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+      - name: Capture all UI screenshots
+        run: python3 scripts/capture_screenshots.py --chrome "${{ steps.chrome.outputs.chrome-path }}" --out screenshots
+      - name: Commit screenshot assets (skip ci)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A screenshots
+          if git diff --cached --quiet; then
+            echo "截图无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: 更新界面截图 [skip ci]"
+          git push

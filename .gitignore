@@ -1,4 +1,6 @@
 /target
+__pycache__/
+*.pyc
 /config.toml
 /config.toml.local
 .DS_Store

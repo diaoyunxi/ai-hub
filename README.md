@@ -45,6 +45,37 @@ cargo run --release          # 或 cargo run
 
 > `config.toml` 已被 `.gitignore` 排除（会含 API Key 与密码摘要），仓库只提交 `config.example.toml`；可用 `AI_HUB_CONFIG=/path/to/config.toml` 指定路径。
 
+## 界面预览
+
+> 图片由 CI 用无头浏览器自动截图生成，放在 `screenshots/`，每次推送到 `main` 覆盖替换；截图回写提交带 `[skip ci]`，不会再次触发 CI。
+
+**总览 · 浅色 / 深色**
+
+![总览浅色](screenshots/overview-light.png)
+![总览深色](screenshots/overview-dark.png)
+
+**提供商与模型 / 添加提供商弹窗**
+
+![提供商与模型](screenshots/providers.png)
+![添加提供商](screenshots/provider-form.png)
+
+<details>
+<summary>展开更多界面截图</summary>
+
+![组件预览](screenshots/components.png)
+![接口说明](screenshots/docs.png)
+![首次设置](screenshots/setup-light.png)
+![登录页](screenshots/login-light.png)
+![深色表格页](screenshots/providers-dark.png)
+![深色首次设置](screenshots/setup-dark.png)
+![深色登录页](screenshots/login-dark.png)
+![移动端总览](screenshots/overview-mobile.png)
+![移动端表格](screenshots/providers-mobile.png)
+![移动端首次设置](screenshots/setup-mobile.png)
+![移动端登录](screenshots/login-mobile.png)
+
+</details>
+
 ## 登录密码与首次设置
 
 ```toml
@@ -121,12 +152,29 @@ curl http://192.168.1.10:3000/v1/chat/completions \
 
 不启动 Rust 服务，直接浏览器打开 `assets/index.html` 也能预览整套 UI：前端检测不到后端时自动进入演示模式，用内置示例数据渲染图表、拓扑与表格，增删改仅在本地生效。首次设置与登录只在通过服务端口访问时生效。
 
+## CI / 自动发布
+
+推送到 `main`（或手动触发）时 `.github/workflows/ci.yml` 会执行三件事：
+
+- **build**：Linux / macOS / Windows 三平台 `cargo build --release`，产物命名 `ai-hub-<短哈希>-<target>`
+- **release**：以本次提交哈希 `${{ github.sha }}` 作为 tag 与版本号创建 Release，并上传全部平台可执行文件
+- **screenshots**：运行 `scripts/capture_screenshots.py`，用无头 Chrome 渲染 15 个界面状态（明暗主题、双 Tab、表单弹窗、组件画廊、接口说明、登录、首次设置、移动端），输出到 `screenshots/` 直接替换现有图片，再以 `[skip ci]` 提交回仓库
+
+截图提交同时受两重保护不会触发 CI：commit message 含 `[skip ci]`（GitHub Actions 官方跳过标记），且 `GITHUB_TOKEN` 发起的推送本身不会触发新工作流。本地也可自行刷新素材：
+
+```bash
+python3 scripts/capture_screenshots.py --out screenshots   # 自动探测 Chrome/Chromium
+```
+
 ## 目录结构
 
 ```
 ai-hub/
 ├── Cargo.toml
 ├── config.example.toml  # 配置模板；本地 config.toml 不入库
+├── .github/workflows/ci.yml          # 构建发布 + 界面截图
+├── scripts/capture_screenshots.py    # 无头浏览器截图脚本
+├── screenshots/          # 自动生成的 README 素材（CI 覆盖替换）
 ├── src/
 │   ├── main.rs        # 路由与启动
 │   ├── config.rs      # 配置结构、别名解析、落盘
