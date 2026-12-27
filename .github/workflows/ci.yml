@@ -73,18 +73,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.sha }}
         run: |
+          set -o pipefail
           NOTES="自动构建版本，版本号即本次提交哈希 \`$TAG\`。
           资产说明：\`ai-hub-<短哈希>-<平台>\` 为各平台可执行文件（Linux / Windows）。
           首次运行会引导设置登录密码，详见 README。"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* \
-              --target "$GITHUB_SHA" \
-              --title "AI Hub $TAG" \
-              --notes "$NOTES" \
-              --latest
-          fi
+          {
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" dist/* --clobber
+            else
+              gh release create "$TAG" dist/* \
+                --target "$GITHUB_SHA" \
+                --title "AI Hub $TAG" \
+                --notes "$NOTES" \
+                --latest
+            fi
+          } 2>&1 | tee /tmp/aihub-release.log
+      - name: Surface release errors
+        if: failure()
+        shell: bash
+        run: |
+          test -f /tmp/aihub-release.log || exit 0
+          tail -20 /tmp/aihub-release.log | while IFS= read -r line; do echo "::error::$line"; done
 
   # ---------------------------------------------------------------
   # 2. 用无头浏览器把所有界面截图，替换 screenshots/ 里的现有图片
