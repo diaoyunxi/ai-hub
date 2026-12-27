@@ -72,10 +72,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.sha }}
+          # GitHub 禁止纯 40 位十六进制作为 tag，故加 v 前缀；版本号仍是提交哈希
+          TAG: v${{ github.sha }}
+          SHA: ${{ github.sha }}
         run: |
           set -o pipefail
-          NOTES="自动构建版本，版本号即本次提交哈希 \`$TAG\`。
+          NOTES="自动构建版本，版本号即本次提交哈希 \`$SHA\`（tag 为 \`$TAG\`）。
           资产说明：\`ai-hub-<短哈希>-<平台>\` 为各平台可执行文件（Linux / Windows）。
           首次运行会引导设置登录密码，详见 README。"
           {
@@ -83,8 +85,8 @@ jobs:
               gh release upload "$TAG" dist/* --clobber
             else
               gh release create "$TAG" dist/* \
-                --target "$GITHUB_SHA" \
-                --title "AI Hub $TAG" \
+                --target "$SHA" \
+                --title "AI Hub $SHA" \
                 --notes "$NOTES" \
                 --latest
             fi
