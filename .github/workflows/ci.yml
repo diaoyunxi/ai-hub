@@ -35,7 +35,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release
         shell: bash
-        run: cargo build --release
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee /tmp/aihub-build.log
+      - name: Surface compiler errors
+        if: failure()
+        shell: bash
+        run: |
+          test -f /tmp/aihub-build.log || exit 0
+          grep -E 'error\[|error:|could not compile' /tmp/aihub-build.log | head -25 | while IFS= read -r line; do echo "::error::$line"; done
       - name: Package asset
         shell: bash
         env:
