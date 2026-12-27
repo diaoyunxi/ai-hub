@@ -200,7 +200,7 @@ pub async fn test_provider(State(st): State<AppState>, Path(id): Path<String>) -
     let (ok, status, msg) = match res {
         Ok(r) => {
             let s = r.status();
-            (s.is_success(), s.as_u16(), if s.is_success() { "连接成功" } else { format!("上游返回 HTTP {}", s.as_u16()) })
+            (s.is_success(), s.as_u16(), if s.is_success() { "连接成功".to_string() } else { format!("上游返回 HTTP {}", s.as_u16()) })
         }
         Err(e) => (false, 0, format!("连接失败: {}", e)),
     };
