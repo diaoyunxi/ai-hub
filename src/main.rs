@@ -5,7 +5,7 @@ mod handlers;
 mod state;
 
 use axum::middleware;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::Router;
 use std::net::UdpSocket;
 use tower_http::cors::{Any, CorsLayer};

@@ -10,7 +10,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const palette = ['#7c6cff', '#4d8dff', '#38bfa0', '#ff9a6c', '#ff6cb5', '#e8a13a'];
 
-  /* ---------------- 数据层：真实 API + 离线演示兜底 ---------------- */
+  /* ---------------- 数据层：真实 API ---------------- */
   async function api(path, options = {}) {
     try {
       const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
@@ -29,36 +29,6 @@
   const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b || {}) });
   const put = (p, b) => api(p, { method: 'PUT', body: JSON.stringify(b || {}) });
   const del = (p) => api(p, { method: 'DELETE' });
-
-  const demoProviders = () => ([
-    { id:'qwen', name:'qwen', display_name:'通义千问', base_url:'https://dashscope.aliyuncs.com/compatible-mode/v1', api_key:'', enabled:true, protocol:'openai', color:'#7c6cff', timeout_secs:120, models:['qwen/qwen3.5plus','qwen-plus'], aliases:['@qwen/qwen/qwen3.5plus','@qwen/qwen-plus'], key_hint:'', model_count:2 },
-    { id:'deepseek', name:'deepseek', display_name:'DeepSeek', base_url:'https://api.deepseek.com/v1', api_key:'', enabled:true, protocol:'openai', color:'#4d8dff', timeout_secs:120, models:['deepseek-chat','deepseek-reasoner'], aliases:['@deepseek/deepseek-chat','@deepseek/deepseek-reasoner'], key_hint:'', model_count:2 },
-    { id:'openai', name:'openai', display_name:'OpenAI', base_url:'https://api.openai.com/v1', api_key:'', enabled:false, protocol:'openai', color:'#38bfa0', timeout_secs:120, models:['gpt-4o','gpt-4o-mini'], aliases:['@openai/gpt-4o','@openai/gpt-4o-mini'], key_hint:'', model_count:2 },
-  ]);
-  function demoStats() {
-    const now = new Date();
-    const series = [];
-    for (let i = 29; i >= 0; i--) {
-      const d = new Date(now.getTime() - i * 60000);
-      const base = 14 + Math.round(9 * Math.sin(i / 3.2) + 5 * Math.cos(i / 1.7));
-      const total = Math.max(3, base + ((i * 7) % 5));
-      const failed = i % 11 === 0 ? 2 : (i % 7 === 0 ? 1 : 0);
-      series.push({ minute: `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`, total, success: total - failed, failed });
-    }
-    const total = series.reduce((a, s) => a + s.total, 0);
-    return { total, success: series.reduce((a,s)=>a+s.success,0), failed: series.reduce((a,s)=>a+s.failed,0),
-      avg_latency_ms: 742, uptime_secs: 5400, providers_enabled: 2, models_total: 4, series,
-      by_provider: [{name:'qwen',count:312},{name:'deepseek',count:208},{name:'openai',count:64}],
-      by_model: [{name:'@qwen/qwen/qwen3.5plus',count:198},{name:'@deepseek/deepseek-chat',count:141}] };
-  }
-  function demoActivity() {
-    const rows = [
-      ['qwen','@qwen/qwen/qwen3.5plus',true,680,true], ['deepseek','@deepseek/deepseek-chat',true,912,false],
-      ['qwen','@qwen/qwen-plus',true,544,true], ['openai','@openai/gpt-4o',false,0,false],
-      ['deepseek','@deepseek/deepseek-reasoner',true,1640,true], ['qwen','@qwen/qwen/qwen3.5plus',true,731,false],
-    ];
-    return rows.map((r, i) => ({ id:'demo'+i, time:new Date(Date.now()-i*47000).toTimeString().slice(0,8), provider:r[0], model:r[1], ok:r[2], status:r[2]?200:502, latency_ms:r[3], stream:r[4], direction:'request' }));
-  }
 
   const S = {
     providers: [], stats: null, activity: [], online: false,
@@ -140,7 +110,8 @@
 
   /* ---------------- 统计 / 图表 ---------------- */
   function renderStats() {
-    const s = S.stats || demoStats();
+    const s = S.stats;
+    if (!s) return;
     $('#statTotal').textContent = s.total.toLocaleString();
     $('#statSuccess').textContent = s.success;
     $('#statFailed').textContent = s.failed;
@@ -167,7 +138,7 @@
   }
   function renderTrend() {
     const el = $('#trendChart'); el.innerHTML = '';
-    const all = (S.stats && S.stats.series.length ? S.stats.series : demoStats().series);
+    const all = (S.stats && S.stats.series.length ? S.stats.series : []);
     const data = all.slice(-S.trendRange);
     const W = 720, H = 230, L = 38, R = 12, T = 14, B = 28;
     const max = Math.max(10, ...data.map(d => d.total)) * 1.18;
@@ -193,7 +164,7 @@
   }
   function renderDist() {
     const el = $('#distChart'); el.innerHTML = '';
-    const items = (S.stats && S.stats.by_provider.length ? S.stats.by_provider : demoStats().by_provider);
+    const items = (S.stats && S.stats.by_provider.length ? S.stats.by_provider : []);
     const total = items.reduce((a,b)=>a+b.count,0) || 1;
     const C = 2 * Math.PI * 74;
     const bg = svg('circle', { cx:120, cy:120, r:74, fill:'none', stroke:'var(--color-line)', 'stroke-width':24 });
@@ -226,7 +197,6 @@
     const svgEl = $('#topoSvg'); svgEl.innerHTML = '';
     cancelAnimationFrame(S.topo.raf);
     let ps = S.providers.filter(p => p.enabled);
-    if (!ps.length) ps = demoProviders().filter(p => p.enabled);
     ps = ps.slice(0, 4);
     const W = 1000, cy = 215, appX = 210, pvX = 560, mdX = 850;
     const step = Math.min(120, 330 / Math.max(1, ps.length));
@@ -320,7 +290,7 @@
 
   /* ---------------- 最近活动 ---------------- */
   function renderActivity() {
-    const list = S.activity.length ? S.activity : demoActivity();
+    const list = S.activity;
     $('#activityEmpty').hidden = list.length > 0;
     $('#activityList').innerHTML = list.slice(0, 12).map(a => `
       <div class="activity-item">
@@ -753,7 +723,7 @@ GET        /api/stats | /api/activity</pre>
     const [stats, activity] = await Promise.all([api('/api/stats'), api('/api/activity')]);
     if (stats) { S.stats = stats; S.online = true; }
     if (activity && activity.data) S.activity = activity.data;
-    if (!stats) { S.online = false; if (!S.stats) S.stats = demoStats(); if (!S.activity.length) S.activity = demoActivity(); }
+    if (!stats) { S.online = false; }
     renderCharts(); renderActivity();
     $('#serviceStatus').textContent = S.online ? '服务运行中 · 已连接' : '演示模式 · 未连接';
   }
@@ -763,7 +733,7 @@ GET        /api/stats | /api/activity</pre>
     $('#logoutWrap').hidden = !(status && status.auth_enabled);
     const res = await api('/api/providers');
     if (res && res.data) { S.providers = res.data; S.online = true; }
-    else if (!S.providers.length) S.providers = demoProviders();
+    else S.online = false;
     await loadLive();
     renderTable(); buildTopology();
   }
