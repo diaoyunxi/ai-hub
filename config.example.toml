@@ -1,0 +1,48 @@
+[server]
+host = "127.0.0.1"
+port = 3000
+
+# 管理台登录密码：password 或 password_sha256 任一非空即启用
+# 都留空 = 不启用登录（保持旧行为）
+[auth]
+password = ""
+# 生成摘要: echo -n '你的密码' | sha256sum
+password_sha256 = ""
+protect_v1 = false
+session_ttl_secs = 86400
+
+[[providers]]
+id = "qwen"
+name = "qwen"
+display_name = "通义千问"
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key = ""
+enabled = false
+protocol = "openai"
+color = "#7c6cff"
+timeout_secs = 120
+models = ["qwen/qwen3.5plus", "qwen-plus"]
+
+[[providers]]
+id = "deepseek"
+name = "deepseek"
+display_name = "DeepSeek"
+base_url = "https://api.deepseek.com/v1"
+api_key = ""
+enabled = false
+protocol = "openai"
+color = "#4d8dff"
+timeout_secs = 120
+models = ["deepseek-chat", "deepseek-reasoner"]
+
+[[providers]]
+id = "openai"
+name = "openai"
+display_name = "OpenAI"
+base_url = "https://api.openai.com/v1"
+api_key = ""
+enabled = false
+protocol = "openai"
+color = "#38bfa0"
+timeout_secs = 120
+models = ["gpt-4o", "gpt-4o-mini"]

@@ -1,0 +1,351 @@
+use crate::config::Provider;
+use crate::state::AppState;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+// ---------------------------------------------------------------- 通用返回
+
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+fn bad(msg: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_REQUEST, msg.into()) }
+fn not_found(msg: impl Into<String>) -> ApiError { ApiError(StatusCode::NOT_FOUND, msg.into()) }
+fn upstream_err(msg: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_GATEWAY, msg.into()) }
+
+fn ok_json(v: Value) -> Response { Json(v).into_response() }
+
+// ---------------------------------------------------------------- 管理接口 DTO
+
+fn input_true() -> bool { true }
+fn input_timeout() -> u64 { 120 }
+fn input_color() -> String { "#6c8cff".into() }
+
+#[derive(Debug, Deserialize)]
+pub struct ProviderInput {
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub display_name: String,
+    #[serde(default)] pub base_url: String,
+    #[serde(default)] pub api_key: String,
+    #[serde(default)] pub models: Vec<String>,
+    #[serde(default = "input_true")] pub enabled: bool,
+    #[serde(default = "input_color")] pub color: String,
+    #[serde(default = "input_timeout")] pub timeout_secs: u64,
+}
+
+#[derive(Serialize)]
+struct ProviderView {
+    #[serde(flatten)] provider: Provider,
+    aliases: Vec<String>,
+    key_hint: String,
+    model_count: usize,
+}
+
+fn view(p: &Provider) -> ProviderView {
+    let aliases = p.models.iter().map(|m| p.alias(m)).collect();
+    let key_hint = if p.api_key.is_empty() {
+        String::new()
+    } else {
+        let tail: String = p.api_key.chars().rev().take(4).collect::<String>().chars().rev().collect();
+        format!("••••••••{}", tail)
+    };
+    ProviderView { provider: p.clone(), aliases, key_hint, model_count: p.models.len() }
+}
+
+fn validate(i: &ProviderInput) -> ApiResult<()> {
+    if !Provider::valid_name(&i.name) {
+        return Err(bad("前缀名不能为空，且不能包含 / @ 或空白字符"));
+    }
+    if i.base_url.trim().is_empty() || !(i.base_url.starts_with("http://") || i.base_url.starts_with("https://")) {
+        return Err(bad("Base URL 必须是 http(s):// 开头的完整地址"));
+    }
+    if i.models.is_empty() {
+        return Err(bad("至少填写一个模型名"));
+    }
+    if i.models.iter().any(|m| m.trim().is_empty()) {
+        return Err(bad("模型名不能为空"));
+    }
+    if i.timeout_secs == 0 || i.timeout_secs > 3600 {
+        return Err(bad("超时时间需在 1~3600 秒之间"));
+    }
+    Ok(())
+}
+
+fn to_provider(i: ProviderInput, id: String) -> Provider {
+    Provider {
+        id,
+        name: i.name.trim().to_string(),
+        display_name: i.display_name.trim().to_string(),
+        base_url: i.base_url.trim().to_string(),
+        api_key: i.api_key.trim().to_string(),
+        models: i.models.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
+        enabled: i.enabled,
+        protocol: "openai".into(),
+        color: if i.color.trim().is_empty() { input_color() } else { i.color.trim().to_string() },
+        timeout_secs: i.timeout_secs,
+    }
+}
+
+pub async fn health() -> Response { ok_json(json!({ "status": "ok" })) }
+
+pub async fn list_providers(State(st): State<AppState>) -> Response {
+    let cfg = st.config.read().await;
+    ok_json(json!({ "data": cfg.providers.iter().map(view).collect::<Vec<_>>() }))
+}
+
+pub async fn create_provider(State(st): State<AppState>, Json(i): Json<ProviderInput>) -> ApiResult<Response> {
+    validate(&i)?;
+    let mut cfg = st.config.write().await;
+    if cfg.providers.iter().any(|p| p.name == i.name.trim()) {
+        return Err(bad("该前缀名已存在，模型别名会冲突"));
+    }
+    let id = if i.id.trim().is_empty() {
+        uuid::Uuid::new_v4().to_string()[..8].to_string()
+    } else { i.id.trim().to_string() };
+    if cfg.find(&id).is_some() { return Err(bad("ID 已存在")); }
+    let p = to_provider(i, id);
+    cfg.providers.push(p.clone());
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "data": view(&p) })))
+}
+
+pub async fn update_provider(
+    State(st): State<AppState>, Path(id): Path<String>, Json(i): Json<ProviderInput>,
+) -> ApiResult<Response> {
+    validate(&i)?;
+    let mut cfg = st.config.write().await;
+    let old = cfg.find(&id).cloned().ok_or_else(|| not_found("提供商不存在"))?;
+    if cfg.providers.iter().any(|p| p.name == i.name.trim() && p.id != id) {
+        return Err(bad("该前缀名已被其他提供商使用"));
+    }
+    // UI 不回显真实密钥：留空或掩码时保持原值
+    let key = if i.api_key.trim().is_empty() || i.api_key.starts_with('•') { old.api_key.clone() } else { i.api_key.trim().to_string() };
+    let mut p = to_provider(i, id.clone());
+    p.api_key = key;
+    p.protocol = old.protocol;
+    *cfg.providers.iter_mut().find(|p| p.id == id).unwrap() = p.clone();
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "data": view(&p) })))
+}
+
+pub async fn delete_provider(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let mut cfg = st.config.write().await;
+    let before = cfg.providers.len();
+    cfg.providers.retain(|p| p.id != id);
+    if cfg.providers.len() == before { return Err(not_found("提供商不存在")); }
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "deleted": id })))
+}
+
+pub async fn toggle_provider(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let mut cfg = st.config.write().await;
+    let p = cfg.providers.iter_mut().find(|p| p.id == id).ok_or_else(|| not_found("提供商不存在"))?;
+    p.enabled = !p.enabled;
+    let v = view(p);
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "data": v })))
+}
+
+#[derive(Deserialize)]
+pub struct BulkInput { ids: Vec<String>, action: String }
+
+pub async fn bulk_providers(State(st): State<AppState>, Json(b): Json<BulkInput>) -> ApiResult<Response> {
+    let mut cfg = st.config.write().await;
+    match b.action.as_str() {
+        "delete" => cfg.providers.retain(|p| !b.ids.contains(&p.id)),
+        "enable" => cfg.providers.iter_mut().filter(|p| b.ids.contains(&p.id)).for_each(|p| p.enabled = true),
+        "disable" => cfg.providers.iter_mut().filter(|p| b.ids.contains(&p.id)).for_each(|p| p.enabled = false),
+        _ => return Err(bad("不支持的批量操作")),
+    }
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "updated": b.ids.len() })))
+}
+
+#[derive(Deserialize)]
+pub struct ReorderInput { ids: Vec<String> }
+
+/// 拖拽排序后持久化顺序
+pub async fn reorder_providers(State(st): State<AppState>, Json(r): Json<ReorderInput>) -> ApiResult<Response> {
+    let mut cfg = st.config.write().await;
+    let mut sorted = Vec::with_capacity(cfg.providers.len());
+    for id in &r.ids {
+        if let Some(p) = cfg.providers.iter().find(|p| &p.id == id).cloned() { sorted.push(p); }
+    }
+    for p in &cfg.providers { if !r.ids.contains(&p.id) { sorted.push(p.clone()); } }
+    cfg.providers = sorted;
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "data": cfg.providers.iter().map(view).collect::<Vec<_>>() })))
+}
+
+pub async fn test_provider(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let p = st.config.read().await.find(&id).cloned().ok_or_else(|| not_found("提供商不存在"))?;
+    let started = Instant::now();
+    let url = format!("{}/models", p.base());
+    let res = st.client.get(&url).bearer_auth(&p.api_key)
+        .timeout(Duration::from_secs(15)).send().await;
+    let (ok, status, msg) = match res {
+        Ok(r) => {
+            let s = r.status();
+            (s.is_success(), s.as_u16(), if s.is_success() { "连接成功" } else { format!("上游返回 HTTP {}", s.as_u16()) })
+        }
+        Err(e) => (false, 0, format!("连接失败: {}", e)),
+    };
+    Ok(ok_json(json!({ "ok": ok, "status": status, "latency_ms": started.elapsed().as_millis(), "message": msg })))
+}
+
+pub async fn stats(State(st): State<AppState>) -> Response {
+    ok_json(serde_json::to_value(st.stats().await).unwrap_or(json!({})))
+}
+
+pub async fn activity(State(st): State<AppState>) -> Response {
+    ok_json(json!({ "data": st.activities(50).await }))
+}
+
+// ---------------------------------------------------------------- OpenAI 兼容接口
+
+/// GET /v1/models —— 聚合所有启用提供商的模型
+pub async fn list_models(State(st): State<AppState>) -> Response {
+    let cfg = st.config.read().await;
+    let created = chrono::Utc::now().timestamp();
+    let data: Vec<Value> = cfg.aliases().into_iter().map(|(alias, p)| {
+        let origin = alias.strip_prefix('@').and_then(|s| s.split_once('/')).map(|x| x.1).unwrap_or("");
+        json!({
+            "id": alias,
+            "object": "model",
+            "created": created,
+            "owned_by": p.name,
+            "provider": p.label(),
+            "origin_model": origin
+        })
+    }).collect();
+    ok_json(json!({ "object": "list", "data": data }))
+}
+
+/// POST /v1/chat/completions —— 解析 @provider/ 前缀并转发（支持 SSE 流式）
+pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<Value>) -> ApiResult<Response> {
+    if !body.is_object() { return Err(bad("请求体必须是 JSON 对象")); }
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let started = Instant::now();
+    let cfg = st.config.read().await.clone();
+
+    let (provider, origin) = match cfg.resolve(&model) {
+        Some((p, m)) => (p.clone(), m),
+        None => {
+            let available: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
+            st.record("-", &model, 400, false, started.elapsed().as_millis() as u64, stream).await;
+            return Err(bad(format!(
+                "未知模型 `{}`。可用模型: {}", model,
+                if available.is_empty() { "（暂无，请先在管理台启用提供商）".into() } else { available.join(", ") }
+            )));
+        }
+    };
+    let alias = provider.alias(&origin);
+    body["model"] = json!(origin);
+    let url = format!("{}/chat/completions", provider.base());
+
+    let resp = st.client.post(&url)
+        .bearer_auth(&provider.api_key)
+        .timeout(Duration::from_secs(provider.timeout_secs))
+        .json(&body)
+        .send().await
+        .map_err(|e| {
+            let msg = format!("上游请求失败: {}", e);
+            let st2 = st.clone();
+            let pn = provider.name.clone();
+            let al = alias.clone();
+            tokio::spawn(async move { st2.record(&pn, &al, 502, false, started.elapsed().as_millis() as u64, stream).await; });
+            upstream_err(msg)
+        })?;
+
+    let status = resp.status();
+    let ok = status.is_success();
+    let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    if stream && ok {
+        let body_stream = patched_stream(resp.bytes_stream(), alias.clone());
+        st.record(&provider.name, &alias, status.as_u16(), true, started.elapsed().as_millis() as u64, true).await;
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CONNECTION, "keep-alive")
+            .body(Body::from_stream(body_stream))
+            .unwrap());
+    }
+
+    let bytes = resp.bytes().await.map_err(|e| upstream_err(format!("读取上游响应失败: {}", e)))?;
+    let mut v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({
+        "error": { "message": "上游返回非 JSON 内容", "raw": String::from_utf8_lossy(&bytes).chars().take(500).collect::<String>() }
+    }));
+    if v.is_object() { v["model"] = json!(alias); }
+    st.record(&provider.name, &alias, status.as_u16(), ok, started.elapsed().as_millis() as u64, stream).await;
+    Ok((code, Json(v)).into_response())
+}
+
+/// 转发 SSE，并把每个 data 事件里的 model 字段改回对外别名
+fn patched_stream<S>(upstream: S, alias: String) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>>
+where S: futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> {
+    async_stream::stream! {
+        futures_util::pin_mut!(upstream);
+        let mut buf = String::new();
+        while let Some(chunk) = upstream.next().await {
+            match chunk {
+                Ok(b) => {
+                    buf.push_str(&String::from_utf8_lossy(&b));
+                    loop {
+                        let sep = buf.find("\n\n").map(|i| (i, 2))
+                            .or_else(|| buf.find("\r\n\r\n").map(|i| (i, 4)));
+                        match sep {
+                            Some((pos, len)) => {
+                                let event: String = buf.drain(..pos + len).collect();
+                                yield Ok(axum::body::Bytes::from(patch_sse(&event, &alias)));
+                            }
+                            None => break,
+                        }
+                    }
+                }
+                Err(e) => yield Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+            }
+        }
+        if !buf.is_empty() { yield Ok(axum::body::Bytes::from(patch_sse(&buf, &alias))); }
+    }
+}
+
+fn patch_sse(event: &str, alias: &str) -> String {
+    let mut out = String::with_capacity(event.len());
+    for line in event.split_inclusive('\n') {
+        let eol = if line.ends_with("\r\n") { 2 } else if line.ends_with('\n') { 1 } else { 0 };
+        let (text, ending) = line.split_at(line.len() - eol);
+        if let Some(rest) = text.trim_start().strip_prefix("data:") {
+            let data = rest.trim();
+            if data != "[DONE]" {
+                if let Ok(mut v) = serde_json::from_str::<Value>(data) {
+                    if v.is_object() {
+                        v["model"] = json!(alias);
+                        out.push_str("data: ");
+                        out.push_str(&serde_json::to_string(&v).unwrap_or_else(|_| data.to_string()));
+                        out.push_str(ending);
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}

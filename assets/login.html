@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#eef2ff" />
+<title>登录 · AI Hub</title>
+<link rel="stylesheet" href="app.css" />
+</head>
+<body class="login-page">
+<div class="aurora" aria-hidden="true">
+  <span class="aurora__blob aurora__blob--1"></span>
+  <span class="aurora__blob aurora__blob--2"></span>
+  <span class="aurora__blob aurora__blob--3"></span>
+  <span class="aurora__grain"></span>
+</div>
+
+<main class="login-shell">
+  <div class="login-card glass" id="loginCard">
+    <div class="login-brand">
+      <div class="brand__logo refract" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none"><path d="M16 3.5 27 10v12L16 28.5 5 22V10L16 3.5Z" stroke="currentColor" stroke-width="1.6"/><path d="M16 10v12M10.5 13l11 6M21.5 13l-11 6" stroke="currentColor" stroke-width="1.4"/></svg>
+      </div>
+      <div class="brand__text"><strong>AI Hub</strong><small>聚合网关</small></div>
+    </div>
+
+    <h1 class="login-title">欢迎回来</h1>
+    <p class="login-sub">输入管理台密码以继续使用控制台</p>
+
+    <form id="loginForm" autocomplete="on">
+      <div class="field" id="pwdField">
+        <label class="field__label" for="password">登录密码 <span class="required">*</span></label>
+        <div class="login-input">
+          <input id="password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required />
+          <button class="btn btn--icon btn--ghost" id="togglePwd" type="button" aria-label="显示密码" title="显示密码">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+          </button>
+        </div>
+        <span class="field__help">密码由服务端 config.toml 的 [auth] 段配置</span>
+        <span class="field__error" id="loginError"></span>
+      </div>
+      <button class="btn btn--primary login-submit" id="submitBtn" type="submit">
+        <span>登录</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+    </form>
+
+    <div class="login-note" id="loginNote">会话有效期由服务端配置，退出登录可在控制台侧栏操作</div>
+    <div class="login-foot">AI Hub · 单端口聚合网关</div>
+  </div>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const saved = localStorage.getItem('aihub-theme');
+  if (saved) document.documentElement.dataset.theme = saved;
+  else if (matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.theme = 'dark';
+
+  const form = $('#loginForm'), input = $('#password'), field = $('#pwdField'),
+        err = $('#loginError'), btn = $('#submitBtn'), card = $('#loginCard');
+
+  // 未启用密码时无需停留在此页
+  fetch('/api/auth/status').then(r => r.json()).then(d => { if (d && !d.auth_enabled) location.href = '/'; }).catch(() => {});
+
+  $('#togglePwd').onclick = () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    $('#togglePwd').setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+    $('#togglePwd').setAttribute('title', show ? '隐藏密码' : '显示密码');
+    input.focus();
+  };
+  input.addEventListener('input', () => { field.classList.remove('has-error'); err.textContent = ''; card.classList.remove('is-shaking'); });
+
+  function setError(msg) {
+    field.classList.add('has-error'); err.textContent = msg;
+    card.classList.remove('is-shaking'); void card.offsetWidth; card.classList.add('is-shaking');
+    input.select();
+  }
+  function setLoading(on) {
+    btn.classList.toggle('is-loading', on); btn.disabled = on;
+    btn.innerHTML = on
+      ? '<span class="spinner"></span><span>验证中…</span>'
+      : '<span>登录</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+  }
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const pwd = input.value;
+    if (!pwd) return setError('请输入密码');
+    setLoading(true);
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setLoading(false); return setError(data.error || '登录失败，请重试'); }
+      btn.innerHTML = '<span>✓ 已验证</span>';
+      location.href = '/';
+    } catch (_) {
+      setLoading(false);
+      setError('无法连接服务，请检查服务是否已启动');
+    }
+  };
+  setTimeout(() => input.focus(), 150);
+})();
+</script>
+</body>
+</html>

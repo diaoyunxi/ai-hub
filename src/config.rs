@@ -1,0 +1,201 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+fn default_host() -> String { "127.0.0.1".into() }
+fn default_port() -> u16 { 3000 }
+fn default_true() -> bool { true }
+fn default_protocol() -> String { "openai".into() }
+fn default_timeout() -> u64 { 120 }
+fn default_color() -> String { "#6c8cff".into() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self { host: default_host(), port: default_port() }
+    }
+}
+
+fn default_session_ttl() -> u64 { 86400 }
+
+/// 管理台登录密码。password / password_sha256 任一非空即启用登录；
+/// 两者都为空时保持旧行为（管理台无需登录）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    /// 明文密码（优先级低于 password_sha256）
+    pub password: String,
+    /// 密码的 sha256 十六进制摘要，避免配置文件出现明文
+    pub password_sha256: String,
+    /// 是否连 /v1 统一入口一起保护（默认只保护管理台与 /api）
+    pub protect_v1: bool,
+    /// 登录会话有效期（秒）
+    #[serde(default = "default_session_ttl")]
+    pub session_ttl_secs: u64,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self { password: String::new(), password_sha256: String::new(), protect_v1: false, session_ttl_secs: default_session_ttl() }
+    }
+}
+
+impl AuthConfig {
+    pub fn enabled(&self) -> bool { !self.password.is_empty() || !self.password_sha256.is_empty() }
+    /// 校验输入密码；对 sha256 摘要使用小写十六进制比较
+    pub fn verify(&self, input: &str) -> bool {
+        if !self.password_sha256.is_empty() {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(input.as_bytes());
+            let hex: String = h.finalize().iter().map(|b| format!("{:02x}", *b)).collect();
+            return hex.eq_ignore_ascii_case(self.password_sha256.trim());
+        }
+        !self.password.is_empty() && input == self.password
+    }
+}
+
+/// 一个 AI 提供商。所有提供商统一按 OpenAI 兼容协议接入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Provider {
+    /// 唯一 id，用于管理接口
+    pub id: String,
+    /// 前缀名，参与模型别名：@<name>/<原模型名>
+    pub name: String,
+    /// 展示名（UI 用）
+    #[serde(default)]
+    pub display_name: String,
+    /// 例如 https://dashscope.aliyuncs.com/compatible-mode/v1
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    /// 该提供商下需要暴露的原始模型名（可含 "/"）
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 预留：目前仅实现 openai 兼容协议
+    #[serde(default = "default_protocol")]
+    pub protocol: String,
+    /// UI 节点强调色
+    #[serde(default = "default_color")]
+    pub color: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Provider {
+    pub fn label(&self) -> &str {
+        if self.display_name.is_empty() { &self.name } else { &self.display_name }
+    }
+    pub fn base(&self) -> &str { self.base_url.trim_end_matches('/') }
+    /// 原模型名 -> 对外暴露名：@qwen/qwen/qwen3.5plus
+    pub fn alias(&self, model: &str) -> String { format!("@{}/{}", self.name, model) }
+    /// 是否为合法前缀名
+    pub fn valid_name(s: &str) -> bool {
+        !s.is_empty()
+            && !s.contains('/')
+            && !s.contains('@')
+            && s.chars().all(|c| !c.is_whitespace())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    pub providers: Vec<Provider>,
+}
+
+impl Config {
+    /// 首次运行时落盘一份带示例的配置
+    pub fn bootstrap() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            auth: AuthConfig::default(),
+            providers: vec![
+                Provider {
+                    id: "qwen".into(), name: "qwen".into(), display_name: "通义千问".into(),
+                    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+                    api_key: String::new(), models: vec!["qwen/qwen3.5plus".into(), "qwen-plus".into()],
+                    enabled: false, protocol: "openai".into(), color: "#7c6cff".into(), timeout_secs: 120,
+                },
+                Provider {
+                    id: "deepseek".into(), name: "deepseek".into(), display_name: "DeepSeek".into(),
+                    base_url: "https://api.deepseek.com/v1".into(),
+                    api_key: String::new(), models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
+                    enabled: false, protocol: "openai".into(), color: "#4d8dff".into(), timeout_secs: 120,
+                },
+                Provider {
+                    id: "openai".into(), name: "openai".into(), display_name: "OpenAI".into(),
+                    base_url: "https://api.openai.com/v1".into(),
+                    api_key: String::new(), models: vec!["gpt-4o".into(), "gpt-4o-mini".into()],
+                    enabled: false, protocol: "openai".into(), color: "#38bfa0".into(), timeout_secs: 120,
+                },
+            ],
+        }
+    }
+
+    pub fn path() -> PathBuf {
+        std::env::var("AI_HUB_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("config.toml"))
+    }
+
+    pub fn load() -> anyhow::Result<Self> { Self::load_from(&Self::path()) }
+
+    pub fn load_from(path: &Path) -> anyhow::Result<Self> {
+        if !path.exists() {
+            let cfg = Self::bootstrap();
+            cfg.save_to(path)?;
+            tracing::info!("已生成默认配置: {}", path.display());
+            return Ok(cfg);
+        }
+        let text = std::fs::read_to_string(path)?;
+        Ok(toml::from_str(&text)?)
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> { self.save_to(&Self::path()) }
+
+    pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        let text = toml::to_string_pretty(self)?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
+        }
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// 解析对外模型名 -> (提供商, 原模型名)
+    /// 带 @ 前缀：@qwen/qwen/qwen3.5plus -> (qwen, qwen/qwen3.5plus)
+    /// 不带前缀：在所有已启用提供商中精确匹配原模型名
+    pub fn resolve(&self, model: &str) -> Option<(&Provider, String)> {
+        if let Some(rest) = model.strip_prefix('@') {
+            let (name, origin) = rest.split_once('/')?;
+            let p = self.providers.iter().find(|p| p.enabled && (p.name == name || p.id == name))?;
+            return Some((p, origin.to_string()));
+        }
+        for p in self.providers.iter().filter(|p| p.enabled) {
+            if p.models.iter().any(|m| m == model) { return Some((p, model.to_string())); }
+        }
+        None
+    }
+
+    /// 聚合 /v1/models
+    pub fn aliases(&self) -> Vec<(String, &Provider)> {
+        self.providers.iter().filter(|p| p.enabled).flat_map(|p| {
+            p.models.iter().map(move |m| (p.alias(m), p))
+        }).collect()
+    }
+}
