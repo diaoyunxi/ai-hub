@@ -22,7 +22,7 @@
       if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
       return data || {};
     } catch (e) {
-      if (e instanceof TypeError) return null; // 网络不可达 → 演示模式
+      if (e instanceof TypeError) return null; // 网络不可达 → 离线
       throw e;
     }
   }
@@ -34,7 +34,9 @@
     providers: [], stats: null, activity: [], online: false,
     tab: 'overview', keyword: '', status: 'all', sort: 'default', sortKey: '', sortDir: 1,
     page: 1, pageSize: 5, selected: new Set(), trendRange: 30,
-    topo: { routes: [], idx: 0, phase: 'request', t0: 0, raf: 0, playing: true, duplex: true, dot: null },
+    topo: { mode: 'real', routes: [], balls: new Map(), ballLayer: null, playing: true, duplex: true,
+      raf: 0, lastTs: 0, avg: { gateway:300, upstream:1200, response:700, writeback:250 },
+      seq: 0, offline: false },
   };
 
   /* ---------------- 反馈：Toast ---------------- */
@@ -47,7 +49,7 @@
     $('.toast__close', el).onclick = kill;
     setTimeout(kill, 3800);
   }
-  const offlineHint = () => toast('演示模式：未连接 Rust 服务，改动仅本地生效', 'warn');
+  const offlineHint = () => toast('服务未连接：改动仅在本地生效', 'warn');
   function confirmToast(msg, onConfirm) {
     const el = document.createElement('div');
     el.className = 'toast is-warn';
@@ -192,17 +194,27 @@
     b.classList.add('is-active'); S.trendRange = +b.dataset.range; renderTrend();
   });
 
-  /* ---------------- 请求链路拓扑 + 双向移动的点 ---------------- */
+  /* ---------------- 请求链路拓扑：真实/演示双模式多球 ----------------
+     段模型：每条链路 = 线(wire) 与节点(node) 交替的段序列。
+       - wire 段：沿真实 path 匀速，段内位置 = 进度 × 段长
+       - node 段：球到节点边缘淡出、在另一端淡入，不再瞬移
+     阶段：gateway(去程) → upstream(停留等响应) → response(回程) → writeback(消失)
+     真实模式：一个活动请求 = 一个球，按后端各阶段真实耗时推进；
+     演示模式：每秒随机 1~3 个球，随机流向已启用提供商与模型。
+  */
+  const STAGES = ['gateway', 'upstream', 'response', 'writeback'];
+  const DEFAULT_AVG = { gateway: 300, upstream: 1200, response: 700, writeback: 250 };
+  const NODE_LEN = 60;
+
   function buildTopology() {
     const svgEl = $('#topoSvg'); svgEl.innerHTML = '';
     cancelAnimationFrame(S.topo.raf);
-    let ps = S.providers.filter(p => p.enabled);
-    ps = ps.slice(0, 4);
+    clearBalls();
+    let ps = S.providers.filter(p => p.enabled).slice(0, 4);
     const W = 1000, cy = 215, appX = 210, pvX = 560, mdX = 850;
     const step = Math.min(120, 330 / Math.max(1, ps.length));
     const top = cy - step * (ps.length - 1) / 2;
 
-    // 左侧一根线（入口）+ 当前应用图标
     svgEl.append(svg('line', { class:'topo-entry', x1:40, y1:cy-95, x2:40, y2:cy+95 }));
     svgEl.append(svg('text', { class:'topo-node__sub', x:22, y:cy-108 }, '入口'));
     const app = svg('g', { class:'topo-node', 'data-stage':'app' });
@@ -213,79 +225,279 @@
     svgEl.append(app);
 
     const routes = [];
-    const wire = (d) => svgEl.append(svg('path', { class:'topo-wire', d }));
+    const wire = (d) => {
+      const p = svg('path', { class:'topo-wire', d });
+      svgEl.append(p);
+      return p;
+    };
+    const nodeSeg = (node, a, b) => ({ kind:'node', node, in:a, out:b, len:NODE_LEN });
 
     ps.forEach((p, i) => {
       const py = top + i * step;
       const d1 = `M ${appX+40} ${cy} C ${appX+110} ${cy}, ${pvX-120} ${py}, ${pvX-72} ${py}`;
-      wire(d1);
+      const w1 = wire(d1);
       const g = svg('g', { class:'topo-node' });
       g.append(svg('rect', { class:'topo-node__box', x:pvX-72, y:py-21, width:144, height:42, rx:14, stroke:esc(p.color||palette[i%palette.length]) }));
       g.append(svg('text', { class:'topo-node__text', x:pvX, y:py-2, 'text-anchor':'middle' }, p.display_name || p.name));
       g.append(svg('text', { class:'topo-node__sub', x:pvX, y:py+13, 'text-anchor':'middle' }, `@${p.name}`));
       svgEl.append(g);
 
-      const models = (p.models && p.models.length ? p.models : ['model']).slice(0, 2);
+      const models = (p.models && p.models.length ? p.models : []).slice(0, 2);
       models.forEach((m, j) => {
         const my = py - 26 + j * 52;
         const d2 = `M ${pvX+72} ${py} C ${pvX+130} ${py}, ${mdX-120} ${my}, ${mdX-92} ${my}`;
-        wire(d2);
+        const w2 = wire(d2);
         const mg = svg('g', { class:'topo-node' });
         mg.append(svg('rect', { class:'topo-node__box', x:mdX-92, y:my-16, width:184, height:32, rx:11 }));
         mg.append(svg('text', { class:'topo-node__sub', x:mdX, y:my+4, 'text-anchor':'middle', style:'font-size:11px;fill:var(--color-text)' }, m.length > 26 ? m.slice(0,25)+'…' : m));
         svgEl.append(mg);
-        const d0 = `M 40 ${cy} L ${appX-40} ${cy}`;
-        const route = svg('path', { class:'topo-route', d:`${d0} ${d1} ${d2}` });
-        svgEl.append(route);
-        const len = route.getTotalLength();
-        const l0 = pathLength(d0), l1 = pathLength(d1), l2 = pathLength(d2), sum = l0+l1+l2;
-        routes.push({ path:route, len, nodes:[
-          { el:app, at:l0/sum }, { el:g, at:(l0+l1)/sum }, { el:mg, at:1 },
-        ] });
+        const w0 = wire(`M 40 ${cy} L ${appX-40} ${cy}`);
+        const forward = [
+          { kind:'wire', path:w0, len:w0.getTotalLength() },
+          nodeSeg(app, {x:appX-40,y:cy}, {x:appX+40,y:cy}),
+          { kind:'wire', path:w1, len:w1.getTotalLength() },
+          nodeSeg(g, {x:pvX-72,y:py}, {x:pvX+72,y:py}),
+          { kind:'wire', path:w2, len:w2.getTotalLength() },
+          nodeSeg(mg, {x:mdX-92,y:my}, {x:mdX,y:my}),
+        ];
+        const backward = forward.slice().reverse().map(s => ({ ...s, back:true }));
+        routes.push({ provider:p.name, model:m, forward, backward,
+          fLen:forward.reduce((a,s)=>a+s.len,0), bLen:backward.reduce((a,s)=>a+s.len,0) });
       });
     });
-    function pathLength(d) {
-      const p = svg('path', { d });
-      svgEl.append(p);
-      const L = p.getTotalLength();
-      p.remove();
-      return L;
-    }
-    const dot = svg('circle', { class:'topo-dot', cx:40, cy, r:6 });
-    svgEl.append(dot);
-    S.topo.routes = routes; S.topo.dot = dot; S.topo.idx = 0; S.topo.phase = 'request'; S.topo.t0 = 0;
+    S.topo.routes = routes;
+    S.topo.ballLayer = svg('g', { class:'topo-balls' });
+    svgEl.append(S.topo.ballLayer);
+    updateTopoEmpty();
+    S.topo.lastTs = 0;
     if (S.topo.playing) S.topo.raf = requestAnimationFrame(tickTopo);
   }
+
+  function clearBalls() {
+    S.topo.balls.forEach(b => b.el.remove());
+    S.topo.balls.clear();
+  }
+
+  function routeFor(provider, model) {
+    return S.topo.routes.find(r => r.provider === provider && r.model === model) || null;
+  }
+
+  function makeBall(route, opts = {}) {
+    const el = svg('circle', { class:'topo-dot', cx:40, cy:215, r:6 });
+    S.topo.ballLayer.append(el);
+    return {
+      el, route, stage:'gateway', u:0, target:0,
+      demo:!!opts.demo, demoMs:null, demoStart:0,
+      avg:opts.avg || S.topo.avg,
+      catchup:null, pendingStage:null,
+      failed:false, done:false, fade:1, fadeMs:1200,
+      durations:null, lastStage:null,
+    };
+  }
+
+  /// 段内位置：wire 匀速；node 段淡出淡入（前半停在入口淡出，后半在出口淡入）
+  function segPoint(seg, t) {
+    if (seg.kind === 'wire') {
+      const p = seg.path.getPointAtLength((seg.back ? 1 - t : t) * seg.len);
+      return { x:p.x, y:p.y, opacity:1, node:null };
+    }
+    const a = seg.back ? seg.out : seg.in;
+    const b = seg.back ? seg.in : seg.out;
+    const pos = t < 0.5 ? a : b;
+    return { x:pos.x, y:pos.y, opacity:Math.abs(1 - 2*t), node:seg.node };
+  }
+
+  /// 阶段内归一化进度 u → 具体段上的位置；段真实、段内匀速
+  function ballVisual(ball, u, stage) {
+    const r = ball.route;
+    let segs = null, total = 0;
+    if (stage === 'gateway') { segs = r.forward; total = r.fLen; }
+    else if (stage === 'response') { segs = r.backward; total = r.bLen; }
+    else if (stage === 'upstream') {
+      const last = r.forward[r.forward.length - 1];
+      return segPoint(last, 1); // 停在模型节点，直到收到返回
+    }
+    else { // writeback：回到入口后淡出
+      return { x:40, y:215, opacity:1, node:null };
+    }
+    let d = Math.max(0, Math.min(1, u)) * total;
+    for (const s of segs) {
+      if (d <= s.len || s === segs[segs.length-1]) {
+        return segPoint(s, Math.min(1, d / s.len));
+      }
+      d -= s.len;
+    }
+    return { x:40, y:215, opacity:1, node:null };
+  }
+
+  function avgOf(ball, stage) {
+    return Math.max(80, (ball.avg && ball.avg[stage]) || DEFAULT_AVG[stage] || 300);
+  }
+
+  /// 阶段切换：必须接上，快速移动完成剩余段，速度由快逐渐变慢回正常
+  function startCatchup(ball, nextStage) {
+    if (ball.catchup || ball.failed || ball.done) return;
+    if (ball.u >= 0.999) { enterStage(ball, nextStage); return; }
+    ball.catchup = { t:0, dur:520 };
+    ball.pendingStage = nextStage;
+  }
+  function enterStage(ball, stage) {
+    ball.stage = stage; ball.u = 0; ball.target = 0;
+    ball.catchup = null; ball.pendingStage = null;
+    if (ball.demo) {
+      const base = { gateway:1200, upstream:1000 + Math.random()*1000, response:1200, writeback:220 };
+      ball.demoMs = base[stage]; ball.demoStart = performance.now();
+      ball.target = 1; // 演示球自动走完该阶段
+    }
+  }
+  function markFailed(ball) {
+    if (ball.failed || ball.done) return;
+    ball.failed = true; ball.fadeMs = 1200;
+    ball.el.classList.add('is-failed');
+  }
+  function markDone(ball) {
+    if (ball.failed || ball.done) return;
+    ball.done = true; ball.fadeMs = 420;
+    ball.el.classList.add('is-done');
+  }
+
   function tickTopo(ts) {
     const T = S.topo;
-    if (!T.playing || !T.routes.length) return;
-    if (!T.t0) T.t0 = ts;
-    const dur = 2600; // 固定演示节奏：与真实传输速度无关
-    let p = (ts - T.t0) / dur;
-    if (p >= 1) {
-      if (T.phase === 'request' && T.duplex) { T.phase = 'response'; }
-      else { T.phase = 'request'; T.idx = (T.idx + 1) % T.routes.length; }
-      T.t0 = ts; p = 0;
-    }
-    const forward = T.phase === 'request';
-    const u = Math.min(1, forward ? p : 1 - p);
-    const r = T.routes[T.idx % T.routes.length];
-    const pt = r.path.getPointAtLength(u * r.len);
-    T.dot.setAttribute('cx', pt.x); T.dot.setAttribute('cy', pt.y);
-    T.dot.classList.toggle('topo-dot--response', !forward);
-    r.nodes.forEach(n => n.el.classList.toggle('is-lit', Math.abs(u - n.at) < 0.13));
+    if (!T.playing) { T.raf = requestAnimationFrame(tickTopo); T.lastTs = ts; return; }
+    const dt = T.lastTs ? Math.min(80, ts - T.lastTs) : 16;
+    T.lastTs = ts;
+    const lit = new Set();
+
+    T.balls.forEach((b, id) => {
+      const stage = b.stage;
+      const normal = b.demo ? 1000 / (b.demoMs || 1200) : 1000 / avgOf(b, stage);
+
+      // 阶段切换补完：初速快，逐渐变慢回正常速度；到位后接上下一阶段
+      if (b.catchup) {
+        b.catchup.t += dt;
+        const k = Math.max(0, 1 - b.catchup.t / b.catchup.dur);
+        const speed = normal * (1 + 2.5 * k);
+        b.u = Math.min(1, b.u + speed * dt / 1000);
+        if (b.u >= 1) {
+          const next = b.pendingStage;
+          b.catchup = null; b.pendingStage = null;
+          enterStage(b, next);
+        }
+      } else if (!b.failed && !b.done) {
+        let extra = 1;
+        if (b.demo) {
+          // 演示：按模拟阶段耗时推进；到 1 自动接上下一阶段
+          b.u = Math.min(1, b.u + normal * dt / 1000);
+          if (b.u >= 1) {
+            const i = STAGES.indexOf(b.stage);
+            let next = STAGES[i+1];
+            if (!T.duplex && b.stage === 'upstream') next = 'writeback';
+            if (next) enterStage(b, next);
+            else markDone(b);
+          }
+        } else {
+          // 真实：按后端阶段耗时 / 历史平均耗时推进（按真实耗时）
+          b.u = Math.min(b.target, b.u + normal * dt / 1000);
+        }
+      } else {
+        // 失败/完成：继续沿当前段移动，速度由正常逐渐变慢，同时淡化
+        b.fade = Math.max(0, b.fade - dt / b.fadeMs);
+        const slow = Math.max(0, 1 - (1 - b.fade));
+        b.u = Math.min(1, b.u + normal * slow * dt / 1000);
+      }
+      const v = ballVisual(b, b.u, b.stage);
+      b.el.setAttribute('cx', v.x); b.el.setAttribute('cy', v.y);
+      b.el.style.opacity = (v.opacity * b.fade).toFixed(3);
+      b.el.classList.toggle('topo-dot--response', b.stage === 'response' || b.stage === 'writeback');
+      if (v.node) lit.add(v.node);
+      if (b.fade <= 0 && (b.failed || b.done)) { b.el.remove(); T.balls.delete(id); }
+    });
+
+    // 节点亮起：有球正在穿越或停留的节点
+    $$('.topo-node').forEach(n => n.classList.toggle('is-lit', lit.has(n)));
     T.raf = requestAnimationFrame(tickTopo);
   }
+
+  /// 真实模式：轮询活动请求，球数 = 正在处理的请求数
+  async function pollActive() {
+    if (S.topo.mode !== 'real') return;
+    const d = await api('/api/requests/active');
+    if (!d) { S.topo.offline = true; updateTopoEmpty(); return; }
+    S.topo.offline = false;
+    if (d.avg_ms) S.topo.avg = d.avg_ms;
+    const seen = new Set();
+    (d.data || []).forEach(v => {
+      seen.add(v.id);
+      const target = Math.max(0, Math.min(1, v.phase_ms / Math.max(80, (S.topo.avg && S.topo.avg[v.phase]) || 300)));
+      let b = S.topo.balls.get(v.id);
+      if (!b) {
+        const r = routeFor(v.provider, v.origin_model);
+        if (!r) return; // 拓扑未覆盖该模型（超过展示上限）
+        b = makeBall(r, { avg:S.topo.avg });
+        // 首次出现时直接落在真实阶段对应的段上，保持「段真实」
+        b.stage = v.phase; b.u = target;
+        S.topo.balls.set(v.id, b);
+      }
+      b.avg = S.topo.avg;
+      b.durations = v.durations_ms;
+      b.target = target;
+      if (v.failed) markFailed(b);
+      else if (v.done) markDone(b);
+      if (v.phase !== b.stage && !b.catchup && !b.failed && !b.done) startCatchup(b, v.phase);
+    });
+    S.topo.balls.forEach((b, id) => {
+      if (!seen.has(id) && !b.demo && !b.failed && !b.done) markFailed(b);
+    });
+    updateTopoEmpty();
+  }
+
+  /// 演示模式：每秒随机 1~3 个球，各自随机流向一个提供商与模型
+  function demoSpawn() {
+    const T = S.topo;
+    if (T.mode !== 'demo' || !T.playing || !T.routes.length) return;
+    const n = 1 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n && T.balls.size < 40; i++) {
+      const r = T.routes[Math.floor(Math.random() * T.routes.length)];
+      const b = makeBall(r, { demo:true });
+      b.demoMs = 1200; b.demoStart = performance.now(); b.target = 1;
+      T.balls.set(`demo-${++T.seq}`, b);
+    }
+  }
+
+  function updateTopoEmpty() {
+    const el = $('#topoEmpty'); if (!el) return;
+    let msg = '';
+    if (!S.topo.routes.length) msg = '无可用提供商，请先在「提供商与模型」页添加并启用';
+    else if (S.topo.mode === 'real' && S.topo.offline) msg = '服务未连接，真实模式暂不可用；可切换到「演示」查看链路示意';
+    el.hidden = !msg;
+    el.textContent = msg;
+    const hint = $('#topoHint');
+    if (hint) hint.textContent = S.topo.mode === 'real'
+      ? '真实模式：按各阶段真实耗时推进，一球一请求'
+      : '演示模式：每秒随机 1~3 个请求，速度与真实传输速度无关，仅作示例';
+  }
+
+  function setTopoMode(mode) {
+    const T = S.topo;
+    if (T.mode === mode) return;
+    T.mode = mode;
+    $$('#topoModeGroup .btn').forEach(b => b.classList.toggle('is-active', b.dataset.mode === mode));
+    clearBalls();
+    T.offline = false;
+    if (mode === 'real') pollActive();
+    updateTopoEmpty();
+  }
+
+  $$('#topoModeGroup .btn').forEach(b => b.onclick = () => setTopoMode(b.dataset.mode));
   $('#topoPlay').onclick = () => {
     S.topo.playing = !S.topo.playing;
     $('#topoPlay').textContent = S.topo.playing ? '暂停' : '播放';
-    if (S.topo.playing) { S.topo.t0 = 0; S.topo.raf = requestAnimationFrame(tickTopo); }
-    else cancelAnimationFrame(S.topo.raf);
+    $('#topoPlay').classList.toggle('is-active', !S.topo.playing);
   };
   $('#topoDuplex').onclick = () => {
     S.topo.duplex = !S.topo.duplex;
     $('#topoDuplex').classList.toggle('is-active', S.topo.duplex);
-    toast(S.topo.duplex ? '双向示意：请求 → 响应' : '单向示意：仅请求方向');
+    toast(S.topo.duplex ? '双向示意：请求 → 响应（仅演示模式）' : '单向示意：仅请求方向（仅演示模式）');
   };
 
   /* ---------------- 最近活动 ---------------- */
@@ -547,7 +759,7 @@
           btn.classList.add('is-loading'); btn.disabled = true;
           const res = await post(`/api/providers/${encodeURIComponent(id)}/test`);
           btn.classList.remove('is-loading'); btn.disabled = false;
-          if (res === null) toast('演示模式：无法测试上游连接', 'warn');
+          if (res === null) toast('服务未连接：无法测试上游连接', 'warn');
           else toast(res.ok ? `连接成功 · ${res.latency_ms}ms` : res.message, res.ok ? 'success' : 'error');
           return;
         }
@@ -713,7 +925,7 @@ GET        /api/auth/status
 GET/POST   /api/providers
 PUT/DELETE /api/providers/:id
 POST       /api/providers/:id/toggle | /test
-GET        /api/stats | /api/activity</pre>
+GET        /api/stats | /api/activity | /api/requests/active</pre>
       <p class="card__sub">配置保存在 config.toml，可通过 AI_HUB_CONFIG 指定路径，管理台改动即时落盘。默认监听 0.0.0.0，浏览器直接访问端口即可打开同一套 WebUI；远程调用请用上面的 Bearer token，公网部署建议置于 HTTPS 反代之后。</p>`,
       buttons:[{ label:'知道了', variant:'btn--primary', loading:false, onClick:()=>closeModal(true) }] });
   }
@@ -725,7 +937,7 @@ GET        /api/stats | /api/activity</pre>
     if (activity && activity.data) S.activity = activity.data;
     if (!stats) { S.online = false; }
     renderCharts(); renderActivity();
-    $('#serviceStatus').textContent = S.online ? '服务运行中 · 已连接' : '演示模式 · 未连接';
+    $('#serviceStatus').textContent = S.online ? '服务运行中 · 已连接' : '服务未连接';
   }
   async function loadAll() {
     const status = await api('/api/auth/status').catch(() => null);
@@ -743,4 +955,7 @@ GET        /api/stats | /api/activity</pre>
   switchTab('overview');
   loadAll().catch(() => {});
   setInterval(() => { if (document.visibilityState === 'visible') loadLive().catch(() => {}); }, 12000);
+  // 真实模式 300ms 同步活动请求；演示模式每秒随机 1~3 个球
+  setInterval(() => { if (document.visibilityState === 'visible' && S.topo.mode === 'real') pollActive(); }, 300);
+  setInterval(() => { if (document.visibilityState === 'visible') demoSpawn(); }, 1000);
 })();

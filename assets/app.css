@@ -319,6 +319,12 @@ h1,h2,h3,h4,p { margin: 0; }
 .topo-app__ring { fill: none; stroke: var(--color-primary); stroke-width: 2; opacity: .45; }
 .topo-dot { fill: #fff; filter: drop-shadow(0 0 8px var(--color-primary)) drop-shadow(0 0 16px var(--color-primary)); }
 .topo-dot--response { filter: drop-shadow(0 0 8px var(--color-success)) drop-shadow(0 0 16px var(--color-success)); }
+.topo-dot.is-failed { fill: var(--color-danger); filter: drop-shadow(0 0 8px var(--color-danger)) drop-shadow(0 0 16px var(--color-danger)); }
+.topo-dot.is-done { filter: drop-shadow(0 0 8px var(--color-success)); }
+.topo-balls { pointer-events: none; }
+.topology { position: relative; }
+.topology__empty { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--space-6); text-align: center; border-radius: var(--radius-lg); background: var(--color-surface-strong); backdrop-filter: blur(10px); color: var(--color-text-secondary); font-size: 13px; }
+.topology__empty[hidden] { display: none; }
 .topo-entry { stroke: var(--color-primary); stroke-width: 3; opacity: .5; stroke-linecap: round; }
 
 /* ---------- 7. 最近活动 / 快捷操作 ---------- */

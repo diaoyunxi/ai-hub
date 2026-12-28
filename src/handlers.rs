@@ -1,5 +1,5 @@
 use crate::config::Provider;
-use crate::state::AppState;
+use crate::state::{AppState, Phase};
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -215,6 +215,17 @@ pub async fn activity(State(st): State<AppState>) -> Response {
     ok_json(json!({ "data": st.activities(50).await }))
 }
 
+/// GET /api/requests/active —— 正在处理的请求与各阶段历史平均耗时
+pub async fn active_requests(State(st): State<AppState>) -> Response {
+    let (views, avg) = st.active_snapshot().await;
+    ok_json(json!({
+        "data": views,
+        "avg_ms": {
+            "gateway": avg[0], "upstream": avg[1], "response": avg[2], "writeback": avg[3]
+        }
+    }))
+}
+
 // ---------------------------------------------------------------- OpenAI 兼容接口
 
 /// GET /v1/models —— 聚合所有启用提供商的模型
@@ -255,8 +266,10 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
         }
     };
     let alias = provider.alias(&origin);
+    let req_id = st.begin_request(&provider.name, &alias, &origin, stream).await;
     body["model"] = json!(origin);
     let url = format!("{}/chat/completions", provider.base());
+    st.set_phase(&req_id, Phase::Upstream).await;
 
     let resp = st.client.post(&url)
         .bearer_auth(&provider.api_key)
@@ -268,16 +281,21 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
             let st2 = st.clone();
             let pn = provider.name.clone();
             let al = alias.clone();
-            tokio::spawn(async move { st2.record(&pn, &al, 502, false, started.elapsed().as_millis() as u64, stream).await; });
+            let rid = req_id.clone();
+            tokio::spawn(async move {
+                st2.fail_request(&rid).await;
+                st2.record(&pn, &al, 502, false, started.elapsed().as_millis() as u64, stream).await;
+            });
             upstream_err(msg)
         })?;
 
     let status = resp.status();
     let ok = status.is_success();
     let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    st.set_phase(&req_id, Phase::Response).await;
 
     if stream && ok {
-        let body_stream = patched_stream(resp.bytes_stream(), alias.clone());
+        let body_stream = patched_stream(resp.bytes_stream(), alias.clone(), st.clone(), req_id.clone());
         st.record(&provider.name, &alias, status.as_u16(), true, started.elapsed().as_millis() as u64, true).await;
         return Ok(Response::builder()
             .status(StatusCode::OK)
@@ -288,24 +306,33 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
             .unwrap());
     }
 
-    let bytes = resp.bytes().await.map_err(|e| upstream_err(format!("读取上游响应失败: {}", e)))?;
+    let bytes = resp.bytes().await.map_err(|e| {
+        let st2 = st.clone(); let rid = req_id.clone();
+        tokio::spawn(async move { st2.fail_request(&rid).await; });
+        upstream_err(format!("读取上游响应失败: {}", e))
+    })?;
     let mut v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({
         "error": { "message": "上游返回非 JSON 内容", "raw": String::from_utf8_lossy(&bytes).chars().take(500).collect::<String>() }
     }));
     if v.is_object() { v["model"] = json!(alias); }
+    st.set_phase(&req_id, Phase::Writeback).await;
     st.record(&provider.name, &alias, status.as_u16(), ok, started.elapsed().as_millis() as u64, stream).await;
+    if ok { st.finish_request(&req_id).await; } else { st.fail_request(&req_id).await; }
     Ok((code, Json(v)).into_response())
 }
 
 /// 转发 SSE，并把每个 data 事件里的 model 字段改回对外别名
-fn patched_stream<S>(upstream: S, alias: String) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>>
+fn patched_stream<S>(upstream: S, alias: String, st: AppState, req_id: String) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>>
 where S: futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> {
     async_stream::stream! {
         futures_util::pin_mut!(upstream);
         let mut buf = String::new();
+        let mut first = true;
+        let mut errored = false;
         while let Some(chunk) = upstream.next().await {
             match chunk {
                 Ok(b) => {
+                    if first { first = false; st.set_phase(&req_id, Phase::Writeback).await; }
                     buf.push_str(&String::from_utf8_lossy(&b));
                     loop {
                         let sep = buf.find("\n\n").map(|i| (i, 2))
@@ -319,10 +346,14 @@ where S: futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> 
                         }
                     }
                 }
-                Err(e) => yield Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+                Err(e) => {
+                    errored = true;
+                    yield Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()));
+                }
             }
         }
         if !buf.is_empty() { yield Ok(axum::body::Bytes::from(patch_sse(&buf, &alias))); }
+        if errored { st.fail_request(&req_id).await; } else { st.finish_request(&req_id).await; }
     }
 }
 

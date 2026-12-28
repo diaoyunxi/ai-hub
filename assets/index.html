@@ -153,16 +153,22 @@
         <!-- 请求链路示意：线 - 应用 - 提供商 - 模型，双向移动的点 -->
         <div class="card glass topology-card">
           <div class="card__head">
-            <div><h3>请求链路</h3><p class="card__sub">左侧入口 → 当前应用 → 各提供商 → 提供的模型；线上移动的点代表一次请求</p></div>
+            <div><h3>请求链路</h3><p class="card__sub">左侧入口 → 当前应用 → 各提供商 → 提供的模型；一个小球对应一个正在处理的请求</p></div>
             <div class="topology__tools">
+              <div class="btn-group" id="topoModeGroup">
+                <button class="btn btn--ghost btn--xs is-active" id="topoModeReal" data-mode="real">真实</button>
+                <button class="btn btn--ghost btn--xs" id="topoModeDemo" data-mode="demo">演示</button>
+              </div>
               <div class="btn-group">
                 <button class="btn btn--ghost btn--xs" id="topoPlay">暂停</button>
                 <button class="btn btn--ghost btn--xs is-active" id="topoDuplex">双向</button>
               </div>
-              <span class="hint-badge">点的运动速度与真实传输速度无关，仅作示例</span>
+              <span class="hint-badge" id="topoHint">真实模式：按各阶段真实耗时推进</span>
             </div>
           </div>
-          <div class="topology"><svg id="topoSvg" viewBox="0 0 1000 430" preserveAspectRatio="xMidYMid meet" role="img" aria-label="请求链路拓扑动画"></svg></div>
+          <div class="topology"><svg id="topoSvg" viewBox="0 0 1000 430" preserveAspectRatio="xMidYMid meet" role="img" aria-label="请求链路拓扑动画"></svg>
+            <div class="topology__empty" id="topoEmpty" hidden></div>
+          </div>
         </div>
 
         <div class="grid-2 grid-2--uneven">

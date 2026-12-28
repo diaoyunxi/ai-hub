@@ -70,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/providers/:id/test", post(handlers::test_provider))
         .route("/api/stats", get(handlers::stats))
         .route("/api/activity", get(handlers::activity))
+        .route("/api/requests/active", get(handlers::active_requests))
         .layer(middleware::from_fn_with_state(st.clone(), auth::guard))
         .layer(cors)
         .with_state(st.clone());

@@ -3,7 +3,10 @@
 
 与本地预览使用的渲染方式一致：把 html 里的相对资源路径改写为 file:// 绝对路径，
 通过注入脚本触发 Tab / 弹窗 / 深色主题 / 移动端等状态，再用 chromium 截图。
-前端检测不到后端时会自动进入演示模式，因此无需启动 Rust 服务。
+无需启动 Rust 服务：注入一份模拟 API 让链路拓扑有提供商与活动请求。
+
+无头浏览器在 --virtual-time-budget 下不会推进 requestAnimationFrame，
+故注入 setTimeout 版 rAF 垫片，让链路小球动画在截图里可见。
 
 用法:
     python3 scripts/capture_screenshots.py                     # 自动探测浏览器
@@ -27,11 +30,59 @@ TAB = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').cli
 FORM = """setTimeout(()=>document.getElementById('quickAddBtn').click(),600)"""
 GALLERY = """setTimeout(()=>document.querySelector('.nav__item[data-action="components"]').click(),600)"""
 DOCS = """setTimeout(()=>document.querySelector('.nav__item[data-action="docs"]').click(),600)"""
+DEMO = """setTimeout(()=>document.getElementById('topoModeDemo').click(),500)"""
+
+# 注入到 <head>：rAF 垫片必须在 app.js 之前生效
+RAF_SHIM = """
+window.__aihub_vt = 0;
+window.requestAnimationFrame = function(cb){ return setTimeout(function(){
+  window.__aihub_vt += 16; cb(window.__aihub_vt);
+}, 16); };
+window.cancelAnimationFrame = function(id){ clearTimeout(id); };
+"""
+
+# 注入到 <head>：模拟已连上服务的 API，使真实/演示两态都有完整拓扑
+MOCK_API = """
+window.__aihub_t0 = Date.now();
+window.fetch = async function(url, opt){
+  const j = (o) => ({status:200, ok:true, json:async()=>o});
+  const providers = [
+    {id:'qwen',name:'qwen',display_name:'通义千问',base_url:'https://x/v1',api_key:'',
+     models:['qwen/qwen3.5plus','qwen-plus'],enabled:true,color:'#7c6cff',timeout_secs:120,aliases:[],key_hint:'',model_count:2},
+    {id:'deepseek',name:'deepseek',display_name:'DeepSeek',base_url:'https://y/v1',api_key:'',
+     models:['deepseek-chat','deepseek-reasoner'],enabled:true,color:'#4d8dff',timeout_secs:120,aliases:[],key_hint:'',model_count:2}
+  ];
+  if (url.includes('/api/auth/status')) return j({auth_enabled:false,setup_required:false});
+  if (url.includes('/api/providers')) return j({data:providers});
+  if (url.includes('/api/requests/active')){
+    const t = (Date.now()-window.__aihub_t0);
+    return j({data:[
+      {id:'req-a',provider:'qwen',model:'@qwen/qwen/qwen3.5plus',origin_model:'qwen/qwen3.5plus',
+       phase:'gateway',phase_ms:2600,total_ms:t,durations_ms:[0,0,0,0],stream:false,failed:false,done:false},
+      {id:'req-b',provider:'deepseek',model:'@deepseek/deepseek-chat',origin_model:'deepseek-chat',
+       phase:'upstream',phase_ms:1800,total_ms:t,durations_ms:[280,0,0,0],stream:true,failed:false,done:false},
+      {id:'req-c',provider:'qwen',model:'@qwen/qwen-plus',origin_model:'qwen-plus',
+       phase:'response',phase_ms:2100,total_ms:t,durations_ms:[310,1400,0,0],stream:false,failed:false,done:false}
+    ], avg_ms:{gateway:6000,upstream:4000,response:5000,writeback:250}});
+  }
+  if (url.includes('/api/stats')) return j({total:128,success:121,failed:7,avg_latency_ms:842,
+    uptime_secs:5400,providers_enabled:2,models_total:4,
+    series:[{minute:'10:0'+String(k%10),total:12+k,success:11+k,failed:1} for k in []],
+    by_provider:[{name:'qwen',count:84},{name:'deepseek',count:44}],by_model:[]});
+  if (url.includes('/api/activity')) return j({data:[
+    {id:'a',time:'10:32:11',provider:'qwen',model:'@qwen/qwen/qwen3.5plus',status:200,ok:true,latency_ms:812,stream:true,direction:'request'}]});
+  return j({});
+};
+"""
+# 修正上面 Python 风格列表推导为非 JS 语法
+MOCK_API = MOCK_API.replace("series:[{minute:'10:0'+String(k%10),total:12+k,success:11+k,failed:1} for k in []],",
+                             "series:[{minute:'10:32',total:18,success:17,failed:1}],")
 
 # (文件名, 源页面, 注入脚本, 窗口大小, 虚拟时间预算)
 SHOTS = [
     ("overview-light",  "index.html", None,          (1440, 1400), 3500),
     ("overview-dark",   "index.html", DARK,          (1440, 1400), 3500),
+    ("overview-demo",   "index.html", DEMO,          (1440, 1400), 6000),
     ("providers",       "index.html", TAB,           (1440, 1200), 3500),
     ("providers-dark",  "index.html", TAB + ";" + DARK, (1440, 1200), 3500),
     ("provider-form",   "index.html", FORM,          (1440, 1000), 3500),
@@ -75,6 +126,10 @@ def build_page(source, inject, tmp):
     html = (ASSETS / source).read_text(encoding="utf-8")
     html = html.replace('href="app.css"', f'href="file://{ASSETS / "app.css"}"')
     html = html.replace('src="app.js"', f'src="file://{ASSETS / "app.js"}"')
+    head = ""
+    if source == "index.html":
+        head = f"<script>{RAF_SHIM}</script><script>{MOCK_API}</script>"
+    html = html.replace("</head>", head + "</head>")
     if inject:
         html = html.replace("</body>", f"<script>{inject}</script></body>")
     return html
