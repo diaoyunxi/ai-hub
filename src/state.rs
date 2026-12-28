@@ -234,17 +234,22 @@ impl AppState {
     /// 切换到下一阶段：结算上一阶段真实耗时并更新历史平均
     pub async fn set_phase(&self, id: &str, next: Phase) {
         let mut t = self.active.lock().await;
-        if let Some(r) = t.requests.get_mut(id) {
-            if r.phase == next { return; }
-            let i = r.phase.index();
-            let d = r.phase_started.elapsed().as_millis() as u64;
-            r.durations_ms[i] = d;
-            let dv = d as f64;
+        // 先结束对 requests 的可变借用，再更新统计字段，避免冲突借用
+        let changed = match t.requests.get_mut(id) {
+            Some(r) if r.phase != next => {
+                let i = r.phase.index();
+                let d = r.phase_started.elapsed().as_millis() as u64;
+                r.durations_ms[i] = d;
+                r.phase = next;
+                r.phase_started = Instant::now();
+                Some((i, d as f64))
+            }
+            _ => None,
+        };
+        if let Some((i, dv)) = changed {
             if t.samples[i] == 0 { t.avg_ms[i] = dv.clamp(80.0, 60_000.0); }
             else { t.avg_ms[i] = (t.avg_ms[i] * 0.8 + dv * 0.2).clamp(80.0, 60_000.0); }
             t.samples[i] += 1;
-            r.phase = next;
-            r.phase_started = Instant::now();
         }
     }
 
@@ -260,22 +265,27 @@ impl AppState {
     /// 正常完成：短暂保留 writeback 状态供前端淡出
     pub async fn finish_request(&self, id: &str) {
         let mut t = self.active.lock().await;
-        if let Some(r) = t.requests.get_mut(id) {
-            let i = r.phase.index();
-            let d = r.phase_started.elapsed().as_millis() as u64;
-            r.durations_ms[i] = d;
-            if t.samples[i] == 0 { t.avg_ms[i] = (d as f64).clamp(80.0, 60_000.0); }
-            else { t.avg_ms[i] = (t.avg_ms[i] * 0.8 + d as f64 * 0.2).clamp(80.0, 60_000.0); }
+        let changed = match t.requests.get_mut(id) {
+            Some(r) => {
+                let i = r.phase.index();
+                let d = r.phase_started.elapsed().as_millis() as u64;
+                r.durations_ms[i] = d;
+                r.done = true;
+                r.done_at = Some(Instant::now());
+                Some((i, d as f64))
+            }
+            None => None,
+        };
+        if let Some((i, dv)) = changed {
+            if t.samples[i] == 0 { t.avg_ms[i] = dv.clamp(80.0, 60_000.0); }
+            else { t.avg_ms[i] = (t.avg_ms[i] * 0.8 + dv * 0.2).clamp(80.0, 60_000.0); }
             t.samples[i] += 1;
-            r.done = true;
-            r.done_at = Some(Instant::now());
         }
     }
 
     /// 活动请求快照；顺带清理失效记录
     pub async fn active_snapshot(&self) -> (Vec<ActiveView>, [f64; 4]) {
         let mut t = self.active.lock().await;
-        let now = Instant::now();
         t.requests.retain(|_, r| {
             if let Some(at) = r.done_at {
                 // 失败记录保留 2.5s 供前端变红淡出；正常完成保留 400ms
