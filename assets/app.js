@@ -77,12 +77,7 @@
 
   /* ---------------- 导航 / 侧栏 / Tab ---------------- */
   const sidebar = $('#sidebar');
-  $('#collapseBtn').onclick = () => sidebar.classList.toggle('is-collapsed');
-  $('#navGroupBtn').onclick = () => {
-    const open = $('#navGroupBtn').getAttribute('aria-expanded') === 'true';
-    $('#navGroupBtn').setAttribute('aria-expanded', String(!open));
-    $('#navSub').classList.toggle('is-closed', open);
-  };
+  const crumbs = { overview:'总览', providers:'提供商与模型', docs:'接口文档' };
   function closeMobileMenu() { sidebar.classList.remove('is-mobile-open'); $('#mobileScrim').classList.remove('is-open'); }
   $('#mobileMenuBtn').onclick = () => { sidebar.classList.add('is-mobile-open'); $('#mobileScrim').classList.add('is-open'); };
   $('#mobileScrim').onclick = closeMobileMenu;
@@ -92,22 +87,21 @@
     $$('.tab').forEach(t => { const on = t.dataset.tab === tab; t.classList.toggle('is-active', on); t.setAttribute('aria-selected', String(on)); });
     $$('.tab-panel').forEach(p => p.classList.toggle('is-active', p.id === `panel-${tab}`));
     $$('.nav__item[data-nav]').forEach(n => n.classList.toggle('is-active', n.dataset.nav === tab));
-    $('#crumbCurrent').textContent = tab === 'overview' ? '总览' : '提供商与模型';
+    $('#crumbCurrent').textContent = crumbs[tab] || '总览';
     if (tab === 'overview') { renderCharts(); buildTopology(); }
     closeMobileMenu();
   }
   $$('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
 
   document.addEventListener('click', (e) => {
-    const nav = e.target.closest('.nav__item[data-nav]');
+    // 侧栏与快捷入口统一用 data-nav 切页面
+    const nav = e.target.closest('[data-nav]');
     if (nav) { switchTab(nav.dataset.nav); return; }
     const act = e.target.closest('[data-action]');
     if (!act) return;
     const a = act.dataset.action;
     if (a === 'add') openProviderForm();
-    else if (a === 'docs') openDocs();
-    else if (a === 'components') openGallery();
-    if (nav || a) closeMobileMenu();
+    if (a) closeMobileMenu();
   });
 
   /* ---------------- 统计 / 图表 ---------------- */
@@ -847,88 +841,6 @@
     await post('/api/logout').catch(() => {});
     location.href = '/login';
   };
-
-  /* ---------------- 组件预览 / 接口说明 ---------------- */
-  function openGallery() {
-    const cardSample = (cls, title) => `<div class="card ${cls} gallery-card"><h4>${title}</h4><p class="card__sub">玻璃质感 · 圆润连续圆角</p></div>`;
-    openModal({ title:'组件预览', subtitle:'设计系统：按钮 / 表单 / 卡片 / 状态', fullscreen:true,
-      content:`
-      <div class="gallery-grid">
-        <div class="gallery-section">按钮样式库 · 颜色变体</div>
-        <div class="gallery-row">
-          <button class="btn btn--primary">主要按钮</button><button class="btn btn--gradient">渐变按钮</button>
-          <button class="btn btn--secondary">次要按钮</button><button class="btn btn--ghost">幽灵按钮</button>
-          <button class="btn btn--success">成功</button><button class="btn btn--danger">危险</button>
-          <button class="btn btn--secondary" disabled>禁用状态</button>
-          <button class="btn btn--primary is-loading"><span class="spinner"></span> 加载中</button>
-        </div>
-        <div class="gallery-section">图标按钮 / 分组按钮 / 下拉菜单按钮</div>
-        <div class="gallery-row">
-          <button class="btn btn--icon btn--secondary">✦</button>
-          <div class="btn-group"><button class="btn btn--ghost btn--xs is-active">日</button><button class="btn btn--ghost btn--xs">周</button><button class="btn btn--ghost btn--xs">月</button></div>
-          <div class="dropdown" id="galleryDropdown"><button class="btn btn--secondary btn--sm" id="galleryDropBtn">下拉菜单 ▾</button>
-            <div class="dropdown__menu"><button>选项一</button><button>选项二</button><button class="is-danger">危险操作</button></div></div>
-        </div>
-        <div class="gallery-section">表单组件 · 多种输入类型 / 必填 / 帮助文本 / 实时验证</div>
-        <div class="form-grid">
-          <div class="field"><label class="field__label">文本 <span class="required">*</span></label><input type="text" placeholder="请输入" /><span class="field__help">帮助文本示例</span></div>
-          <div class="field"><label class="field__label">密码</label><input type="password" placeholder="••••••••" /></div>
-          <div class="field"><label class="field__label">数字</label><input type="number" value="120" /></div>
-          <div class="field"><label class="field__label">下拉选择</label><select><option>OpenAI 兼容</option><option>自定义协议</option></select></div>
-          <div class="field span-2"><label class="field__label">多行文本</label><textarea placeholder="每行一个模型名"></textarea></div>
-          <div class="field"><label class="field__label">勾选与开关</label><div class="gallery-row"><label class="check"><input type="checkbox" checked /> 已勾选</label><label class="switch"><input type="checkbox" checked /><span class="switch__track"></span> 启用</label></div></div>
-          <div class="field"><label class="field__label">单选</label><div class="gallery-row"><label class="check"><input type="radio" name="g" checked /> 是</label><label class="check"><input type="radio" name="g" /> 否</label></div></div>
-          <div class="field has-error span-2"><label class="field__label">校验失败示例 <span class="required">*</span></label><input type="text" value="错误的值" /><span class="field__error">表单验证提示：请输入合法内容</span></div>
-        </div>
-        <div class="gallery-section">基础卡片 / 渐变背景卡片 / 边框卡片</div>
-        ${cardSample('glass','基础卡片')}${cardSample('card--gradient glass','渐变背景卡片')}${cardSample('card--border glass','边框卡片')}
-        <div class="gallery-section">状态与反馈</div>
-        <div class="gallery-row">
-          <div class="error-banner" style="margin:0;flex:1"><span>!</span><span>错误处理提示</span></div>
-          <div class="skeleton" style="width:120px;height:34px"></div>
-          <button class="btn btn--secondary" disabled>禁用状态</button>
-          <button class="btn btn--primary is-loading"><span class="spinner"></span> 加载状态</button>
-        </div>
-        <div class="gallery-section">空状态提示</div>
-        <div class="empty-state empty-state--sm" style="padding:16px"><div class="empty-state__ico">◌</div><p>暂无数据</p><small>空状态提示示例</small></div>
-      </div>`,
-      buttons:[{ label:'关闭', variant:'btn--primary', loading:false, onClick:()=>closeModal(true) }] });
-    $('#galleryDropBtn').onclick = () => $('#galleryDropdown').classList.toggle('is-open');
-  }
-  function openDocs() {
-    openModal({ title:'接口说明', subtitle:'单端口 · OpenAI 兼容 · 模型别名规则', width:680,
-      content:`
-      <p class="confirm-text">所有提供商合并在同一端口提供服务。对外模型名 = <strong>@提供商名/原模型名</strong>；原模型名中的 "/" 原样保留。</p>
-      <pre class="docs-code">提供商名 <b>qwen</b> + 原模型 <b>qwen/qwen3.5plus</b>
-        → <b>@qwen/qwen/qwen3.5plus</b>
-
-请求体中的 model 填别名，网关自动去掉 <b>@qwen/</b> 前缀、
-还原为 <b>qwen/qwen3.5plus</b>，携带该提供商密钥转发到其 Base URL；
-响应与 SSE 流中的 model 字段会被改写回别名。</pre>
-      <pre class="docs-code"># 登录获取 token（浏览器 UI 用会话 Cookie）
-TOKEN=$(curl -s /api/login -H "Content-Type: application/json" \\
-  -d '{"password":"你的密码"}' | jq -r .token)
-
-# 模型列表 / 对话（默认 protect_v1 = true，需 Bearer token）
-curl /v1/models -H "Authorization: Bearer $TOKEN"
-curl /v1/chat/completions \\
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
-  -d '{
-    "model": "@qwen/qwen/qwen3.5plus",
-    "messages": [{"role":"user","content":"你好"}],
-    "stream": true
-  }'
-
-# 管理接口（同源请求自动携带会话 Cookie）
-POST       /api/setup | /api/login | /api/logout
-GET        /api/auth/status
-GET/POST   /api/providers
-PUT/DELETE /api/providers/:id
-POST       /api/providers/:id/toggle | /test
-GET        /api/stats | /api/activity | /api/requests/active</pre>
-      <p class="card__sub">配置保存在 config.toml，可通过 AI_HUB_CONFIG 指定路径，管理台改动即时落盘。默认监听 0.0.0.0，浏览器直接访问端口即可打开同一套 WebUI；远程调用请用上面的 Bearer token，公网部署建议置于 HTTPS 反代之后。</p>`,
-      buttons:[{ label:'知道了', variant:'btn--primary', loading:false, onClick:()=>closeModal(true) }] });
-  }
 
   /* ---------------- 数据加载 ---------------- */
   async function loadLive() {

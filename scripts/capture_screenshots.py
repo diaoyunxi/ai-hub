@@ -28,8 +28,7 @@ s.textContent='*,*::before,*::after{transition:none!important;animation:none!imp
 document.head.appendChild(s)},700)"""
 TAB = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600)"""
 FORM = """setTimeout(()=>document.getElementById('quickAddBtn').click(),600)"""
-GALLERY = """setTimeout(()=>document.querySelector('.nav__item[data-action="components"]').click(),600)"""
-DOCS = """setTimeout(()=>document.querySelector('.nav__item[data-action="docs"]').click(),600)"""
+DOCS = """setTimeout(()=>document.querySelector('.tab[data-tab="docs"]').click(),600)"""
 DEMO = """setTimeout(()=>document.getElementById('topoModeDemo').click(),500)"""
 
 # 注入到 <head>：rAF 垫片必须在 app.js 之前生效
@@ -86,8 +85,8 @@ SHOTS = [
     ("providers",       "index.html", TAB,           (1440, 1200), 3500),
     ("providers-dark",  "index.html", TAB + ";" + DARK, (1440, 1200), 3500),
     ("provider-form",   "index.html", FORM,          (1440, 1000), 3500),
-    ("components",      "index.html", GALLERY,       (1440, 1000), 3500),
-    ("docs",            "index.html", DOCS,          (1440, 1000), 3500),
+    ("docs",            "index.html", DOCS,          (1440, 1400), 3500),
+    ("docs-dark",       "index.html", DOCS + ";" + DARK, (1440, 1400), 3500),
     ("overview-mobile", "index.html", None,          (390, 844),  3000),
     ("providers-mobile","index.html", TAB,           (390, 844),  3000),
     ("login-light",     "login.html", None,          (1280, 900),  3000),
