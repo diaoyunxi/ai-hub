@@ -27,7 +27,9 @@ const s=document.createElement('style');
 s.textContent='*,*::before,*::after{transition:none!important;animation:none!important}';
 document.head.appendChild(s)},700)"""
 TAB = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600)"""
-FORM = """setTimeout(()=>document.getElementById('quickAddBtn').click(),600)"""
+FORM = """setTimeout(()=>document.getElementById('quickAddBtn').click(),600);
+setTimeout(()=>document.getElementById('fetchModelsBtn')?.click(),1400);
+setTimeout(()=>document.querySelectorAll('#modelList input[data-model]').forEach((el,i)=>{if(i<3)el.click()}),1900)"""
 DOCS = """setTimeout(()=>document.querySelector('.tab[data-tab="docs"]').click(),600)"""
 DEMO = """setTimeout(()=>document.getElementById('topoModeDemo').click(),500)"""
 
@@ -52,6 +54,8 @@ window.fetch = async function(url, opt){
      models:['deepseek-chat','deepseek-reasoner'],enabled:true,color:'#4d8dff',timeout_secs:120,aliases:[],key_hint:'',model_count:2}
   ];
   if (url.includes('/api/auth/status')) return j({auth_enabled:false,setup_required:false});
+  if (url.includes('/api/providers/fetch-models') || url.includes('/api/providers/') && url.endsWith('/models'))
+    return j({data:['qwen/qwen3.5plus','qwen-plus','qwen-turbo','qwen-max','qwen-vl-plus','deepseek-chat','deepseek-reasoner','gpt-4o-mini'],count:8});
   if (url.includes('/api/providers')) return j({data:providers});
   if (url.includes('/api/requests/active')){
     const t = (Date.now()-window.__aihub_t0);

@@ -73,9 +73,7 @@ fn validate(i: &ProviderInput) -> ApiResult<()> {
     if i.base_url.trim().is_empty() || !(i.base_url.starts_with("http://") || i.base_url.starts_with("https://")) {
         return Err(bad("Base URL 必须是 http(s):// 开头的完整地址"));
     }
-    if i.models.is_empty() {
-        return Err(bad("至少填写一个模型名"));
-    }
+    // 模型允许为空：由「从上游获取模型」勾选加入，可先保存 0 个模型
     if i.models.iter().any(|m| m.trim().is_empty()) {
         return Err(bad("模型名不能为空"));
     }
@@ -189,6 +187,77 @@ pub async fn reorder_providers(State(st): State<AppState>, Json(r): Json<Reorder
     cfg.providers = sorted;
     cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(ok_json(json!({ "data": cfg.providers.iter().map(view).collect::<Vec<_>>() })))
+}
+
+// ---------------------------------------------------------------- 上游模型拉取
+
+/// 兼容 OpenAI 标准 data[].id，以及多种常见返回格式
+fn extract_models(v: &Value) -> Vec<String> {
+    let arr: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(o) => {
+            let mut a = Vec::new();
+            for k in ["data", "models", "items", "result"] {
+                if let Some(Value::Array(x)) = o.get(k) { a.extend(x.iter()); }
+            }
+            a
+        }
+        _ => Vec::new(),
+    };
+    let mut out: Vec<String> = arr.into_iter().filter_map(|x| match x {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Object(o) => {
+            for k in ["id", "name", "model", "model_name", "model_id"] {
+                if let Some(Value::String(s)) = o.get(k) {
+                    if !s.trim().is_empty() { return Some(s.trim().to_string()); }
+                }
+            }
+            None
+        }
+        _ => None,
+    }).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+async fn fetch_upstream_models(st: &AppState, base_url: &str, api_key: &str) -> ApiResult<Vec<String>> {
+    let base = base_url.trim().trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(bad("Base URL 必须是 http(s):// 开头的完整地址"));
+    }
+    let url = format!("{}/models", base);
+    let mut req = st.client.get(&url).timeout(Duration::from_secs(15));
+    if !api_key.trim().is_empty() { req = req.bearer_auth(api_key.trim()); }
+    let resp = req.send().await.map_err(|e| upstream_err(format!("连接上游失败: {}", e)))?;
+    let status = resp.status();
+    let bytes = resp.bytes().await.map_err(|e| upstream_err(format!("读取上游响应失败: {}", e)))?;
+    if !status.is_success() {
+        return Err(upstream_err(format!("上游 /models 返回 HTTP {}：{}",
+            status.as_u16(), String::from_utf8_lossy(&bytes).chars().take(160).collect::<String>())));
+    }
+    let v: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| upstream_err("上游 /models 返回内容不是合法 JSON"))?;
+    Ok(extract_models(&v))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FetchModelsInput {
+    #[serde(default)] pub base_url: String,
+    #[serde(default)] pub api_key: String,
+}
+
+/// POST /api/providers/fetch-models —— 临时凭据拉取，不写回配置（新增时凭据尚未落盘）
+pub async fn fetch_models(State(st): State<AppState>, Json(i): Json<FetchModelsInput>) -> ApiResult<Response> {
+    let models = fetch_upstream_models(&st, &i.base_url, &i.api_key).await?;
+    Ok(ok_json(json!({ "data": models, "count": models.len() })))
+}
+
+/// GET /api/providers/:id/models —— 用已保存的凭据拉取（编辑 / 刷新）
+pub async fn provider_models(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let p = st.config.read().await.find(&id).cloned().ok_or_else(|| not_found("提供商不存在"))?;
+    let models = fetch_upstream_models(&st, p.base(), &p.api_key).await?;
+    Ok(ok_json(json!({ "data": models, "count": models.len() })))
 }
 
 pub async fn test_provider(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {

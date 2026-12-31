@@ -417,6 +417,23 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .switch input:checked + .switch__track::after { transform: translateX(16px); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
 .form-grid .span-2 { grid-column: 1 / -1; }
+/* 上游模型勾选区 */
+.field__label-note { font-weight: 400; color: var(--color-text-muted); font-size: 11px; margin-left: var(--space-2); }
+.model-picker { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-input-bg); }
+.model-picker__bar { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.model-picker__count { font-size: 11px; color: var(--color-text-secondary); }
+.model-picker__tools { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.model-picker__tools .search-box { flex: 1; min-width: 140px; border-radius: var(--radius-sm); padding: 5px var(--space-2); }
+.model-picker__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; max-height: 180px; overflow: auto; padding-right: 2px; }
+.model-picker__list:empty { display: none; }
+.model-opt { display: flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); font-size: 11px; color: var(--color-text-secondary); cursor: pointer; min-width: 0; transition: background var(--dur-fast), border-color var(--dur-fast); }
+.model-opt:hover { border-color: var(--color-primary); }
+.model-opt.is-on { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary); }
+.model-opt input { accent-color: var(--color-primary); flex: 0 0 auto; }
+.model-opt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.model-picker__none { grid-column: 1 / -1; padding: var(--space-3); text-align: center; font-size: 11px; color: var(--color-text-muted); }
+.model-picker__hint { font-size: 11px; color: var(--color-text-muted); line-height: 1.6; }
+.model-picker__hint.is-error { color: var(--color-danger); }
 .form-section-title { font-size: 12px; color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 1px; margin: var(--space-2) 0; }
 .error-banner { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--color-danger-soft); color: var(--color-danger); font-size: 12px; margin-bottom: var(--space-4); }
 

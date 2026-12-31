@@ -63,7 +63,7 @@ cargo run --release          # 或 cargo run
 **提供商与模型 / 添加提供商弹窗**
 
 ![提供商与模型](screenshots/providers.png)
-![添加提供商](screenshots/provider-form.png)
+![添加提供商 · 从上游获取并勾选模型](screenshots/provider-form.png)
 
 **接口文档（独立页面）**
 
@@ -126,7 +126,7 @@ curl http://192.168.1.10:3000/v1/chat/completions \
 | `name` | 前缀名，参与别名，不能含 `/ @` 或空白 |
 | `base_url` | OpenAI 兼容端点，网关追加 `/chat/completions`、`/models` |
 | `api_key` | 该提供商密钥，仅存于服务端配置文件 |
-| `models` | 需要暴露的原模型名列表，可含 `/` |
+| `models` | 从上游 `/models` 获取并勾选加入的原模型名，可含 `/`；允许为空 |
 | `enabled` / `color` / `timeout_secs` | 启用状态、UI 强调色、超时秒数 |
 | `[server]` 段 | `host` 默认 `0.0.0.0`、`port` 默认 3000；可用 `AI_HUB_HOST` / `AI_HUB_PORT` 覆盖 |
 | `[auth]` 段 | `password` / `password_sha256` / `protect_v1` / `session_ttl_secs` / `setup_completed`，见「登录密码与首次设置」 |
@@ -143,6 +143,8 @@ curl http://192.168.1.10:3000/v1/chat/completions \
 | `GET/POST /api/providers` | 提供商列表 / 新增 |
 | `PUT/DELETE /api/providers/:id` | 修改 / 删除 |
 | `POST /api/providers/:id/toggle`、`:id/test` | 启停 / 连通性测试 |
+| `POST /api/providers/fetch-models` | 用表单里的临时凭据拉取上游模型（新增时凭据未落盘，不写回配置） |
+| `GET /api/providers/:id/models` | 用已保存凭据拉取上游模型，兼容多种 `/models` 返回格式 |
 | `POST /api/providers/bulk`、`/reorder` | 批量操作 / 拖拽排序落盘 |
 | `GET /api/stats`、`/api/activity`、`/api/health` | 统计 / 活动 / 健康检查 |
 | `GET /api/requests/active` | 正在处理的请求与各阶段历史平均耗时（拓扑真实模式数据源） |
@@ -157,6 +159,7 @@ curl http://192.168.1.10:3000/v1/chat/completions \
   - 球经过节点采用「淡出 → 另一端淡入」，消除到达节点后瞬移到另一端的跳变；阶段切换必须接上，快速移动补完且速度由快逐渐变慢；失败/超时的球继续移动、逐渐变红并淡化消失，速度同步渐慢
   - 节点亮起表示有球经过或停留；「双向」开关仅作用于演示模式
 - **组件**：卡片（标题/图片/底部/可点击/悬停）、表单（多输入类型、必填、帮助文本、实时校验）、弹窗（自定义标题/宽度/按钮、拖拽、遮罩与 ESC 关闭）
+- **模型接入流程**：在添加/编辑弹窗填好 Base URL 与 API Key 后点「从上游获取模型」，后端代拉上游 `/models`（浏览器不直连、密钥不暴露），展示复选框列表；支持搜索、全选/反选、清空与已选计数，只把勾选的模型写入配置。没拉取时保留原有模型；拉取后**以上游列表为准**（上游下线的自动移除，新增的默认不勾选）；允许 0 个模型直接保存。表格操作列「刷新模型」会用上游列表直接覆盖
 - **状态与动效**：加载旋转、错误/空/禁用、异步关闭确认、悬停放大与阴影、淡入淡出、Tab 切换、排序、分页、全选、拖拽
 - **响应式**：1280 / 1024 / 860 / 760 / 640 / 420 断点，移动端侧栏抽屉、表格转卡片、图片裁剪
 
@@ -164,7 +167,7 @@ curl http://192.168.1.10:3000/v1/chat/completions \
 
 ## 离线预览
 
-不启动 Rust 服务，直接浏览器打开 `assets/index.html` 可预览整套 UI 的界面布局与交互组件。数据图表、拓扑与列表需通过服务端口访问后端 API 获取实时数据。首次设置与登录只在通过服务端口访问时生效。
+不启动 Rust 服务，直接浏览器打开 `assets/index.html` 可预览整套 UI 的界面布局与交互组件。数据图表、拓扑与列表需通过服务端口访问后端 API 获取实时数据；上游模型拉取由服务端代发，离线打开时不可用。首次设置与登录只在通过服务端口访问时生效。
 
 ## CI / 自动发布
 

@@ -597,6 +597,65 @@
   $('#modalHead').addEventListener('pointercancel', endDrag);
 
   /* ---------------- 表单：实时验证 / 提交加载 / 错误处理 ---------------- */
+  // 模型选择器状态：items 为当前列表，fetched 表示已成功拉取过上游列表
+  let modelPicker = { items: [], initial: [], fetched: false };
+  let dirty = false;
+
+  function setModelHint(msg, kind) {
+    const h = $('#modelHint'); if (!h) return;
+    h.textContent = msg; h.classList.toggle('is-error', kind === 'error');
+  }
+  function updateModelCount() {
+    const el = $('#modelCount'); if (!el) return;
+    const on = modelPicker.items.filter(x => x.checked).length;
+    el.textContent = `${modelPicker.fetched ? '上游' : '已加入'} ${modelPicker.items.length} 个 · 已选 ${on} 个`;
+  }
+  function renderModels() {
+    const list = $('#modelList'); if (!list) return;
+    const kw = ($('#modelFilter')?.value || '').trim().toLowerCase();
+    const shown = modelPicker.items.filter(x => !kw || x.id.toLowerCase().includes(kw));
+    list.innerHTML = shown.length
+      ? shown.map(x => `<label class="model-opt ${x.checked ? 'is-on' : ''}"><input type="checkbox" data-model="${esc(x.id)}" ${x.checked ? 'checked' : ''} /><span>${esc(x.id)}</span></label>`).join('')
+      : `<div class="model-picker__none">${kw ? '没有匹配的模型' : '上游未返回任何模型，可稍后刷新'}</div>`;
+    $$('#modelList input[data-model]').forEach(el => el.onchange = () => {
+      const it = modelPicker.items.find(x => x.id === el.dataset.model);
+      if (it) it.checked = el.checked;
+      el.closest('.model-opt').classList.toggle('is-on', el.checked);
+      updateModelCount();
+      dirty = true;
+    });
+    $('#modelTools').hidden = modelPicker.items.length === 0;
+    updateModelCount();
+  }
+  async function doFetchModels(p, btn) {
+    const base = $('#fBase').value.trim();
+    if (!/^https?:\/\//.test(base)) { setModelHint('请先填写合法的 Base URL，再获取模型', 'error'); return; }
+    const key = $('#fKey').value;
+    btn.classList.add('is-loading'); btn.disabled = true;
+    setModelHint('正在连接上游 /models …');
+    let d;
+    try {
+      // 新增或表单里填了新密钥 → 临时凭据接口；编辑且密钥留空 → 已保存凭据接口
+      d = (!p || key.trim())
+        ? await post('/api/providers/fetch-models', { base_url: base, api_key: key })
+        : await api(`/api/providers/${encodeURIComponent(p.id)}/models`);
+    } catch (e) {
+      d = null; setModelHint(`拉取失败：${e.message || '上游不可用'}`, 'error');
+    }
+    btn.classList.remove('is-loading'); btn.disabled = false;
+    if (!d) { setModelHint('拉取失败：服务未连接或上游不可用；可先保存后到表格点「刷新模型」', 'error'); return; }
+    const ids = d.data || [];
+    const prev = new Set(modelPicker.items.filter(x => x.checked).map(x => x.id));
+    // 以上游列表为准：上游已下线的自动移除，上游新增的默认不勾选，原先加入的保持勾选
+    modelPicker.items = ids.map(id => ({ id, checked: prev.has(id) }));
+    modelPicker.fetched = true;
+    $('#modelFilter').value = '';
+    setModelHint(ids.length
+      ? `已从上游获取 ${ids.length} 个模型，勾选需要加入的；未勾选的不会写入配置。`
+      : '上游未返回模型，可直接保存 0 个模型，稍后再刷新。');
+    renderModels();
+  }
+
   function providerFormHTML(p) {
     const v = (k, d='') => esc(p && p[k] != null ? p[k] : d);
     return `
@@ -614,9 +673,23 @@
           <span class="field__help">留空不修改；密钥仅存于服务端 config.toml</span></div>
         <div class="field" data-field="color"><label class="field__label" for="fColor">强调色</label>
           <input id="fColor" type="text" value="${v('color','#7c6cff')}" placeholder="#7c6cff" /><span class="field__help">拓扑节点与图标使用</span></div>
-        <div class="field span-2" data-field="models"><label class="field__label" for="fModels">模型名 <span class="required">*</span></label>
-          <textarea id="fModels" placeholder="每行一个，可包含 /">${p ? esc((p.models||[]).join('\n')) : ''}</textarea>
-          <span class="field__help">例如 qwen/qwen3.5plus → 对外别名 @qwen/qwen/qwen3.5plus</span><span class="field__error"></span></div>
+        <div class="field span-2" data-field="models"><label class="field__label">模型 <span class="field__label-note">从上游接口获取并勾选加入 · 允许 0 个</span></label>
+          <div class="model-picker">
+            <div class="model-picker__bar">
+              <button class="btn btn--secondary btn--sm" id="fetchModelsBtn" type="button">从上游获取模型</button>
+              <span class="model-picker__count" id="modelCount">已加入 0 个</span>
+            </div>
+            <div class="model-picker__tools" id="modelTools" hidden>
+              <div class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+                <input type="search" id="modelFilter" placeholder="过滤模型名…" aria-label="过滤模型" /></div>
+              <button class="btn btn--ghost btn--xs" id="modelSelectAll" type="button">全选</button>
+              <button class="btn btn--ghost btn--xs" id="modelInvert" type="button">反选</button>
+              <button class="btn btn--ghost btn--xs" id="modelClear" type="button">清空</button>
+            </div>
+            <div class="model-picker__list" id="modelList"></div>
+            <div class="model-picker__hint" id="modelHint">填好 Base URL 与 API Key 后点「从上游获取模型」，只勾选需要加入的模型；不拉取时保留原有模型，也可以 0 个模型直接保存。</div>
+          </div>
+          <span class="field__error"></span></div>
         <div class="field" data-field="timeout_secs"><label class="field__label" for="fTimeout">超时（秒）</label>
           <input id="fTimeout" type="number" min="1" max="3600" value="${v('timeout_secs',120)}" /><span class="field__error"></span></div>
         <div class="field"><span class="field__label">启用状态</span>
@@ -629,7 +702,7 @@
       name: $('#fName').value.trim(), display_name: $('#fDisplay').value.trim(),
       base_url: $('#fBase').value.trim(), api_key: $('#fKey').value,
       color: $('#fColor').value.trim() || '#7c6cff',
-      models: $('#fModels').value.split('\n').map(s => s.trim()).filter(Boolean),
+      models: modelPicker.fetched ? modelPicker.items.filter(x => x.checked).map(x => x.id) : modelPicker.initial,
       timeout_secs: Number($('#fTimeout').value) || 120, enabled: $('#fEnabled').checked,
     };
   }
@@ -643,16 +716,16 @@
     };
     if (showAll || f.name) set('name', !f.name ? '必填：前缀名不能为空' : /[\/@\s]/.test(f.name) ? '不能包含 / @ 或空白字符' : '');
     if (showAll || f.base_url) set('base_url', /^https?:\/\//.test(f.base_url) ? '' : '需以 http:// 或 https:// 开头');
-    if (showAll || f.models.length) set('models', f.models.length ? '' : '至少填写一个模型名');
     if (showAll || f.timeout_secs) set('timeout_secs', f.timeout_secs >= 1 && f.timeout_secs <= 3600 ? '' : '范围 1~3600 秒');
     return ok;
   }
   function openProviderForm(p = null) {
-    let dirty = false;
+    dirty = false;
+    modelPicker = { items: (p ? (p.models || []).slice() : []).map(id => ({ id, checked:true })), initial: (p ? (p.models || []).slice() : []), fetched:false };
     openModal({
       title: p ? '编辑提供商' : '添加提供商',
       subtitle: p ? `ID: ${p.id} · 修改后即时写回 config.toml` : '接入一个 OpenAI 兼容的 AI 服务',
-      width: 640,
+      width: 720,
       content: providerFormHTML(p),
       buttons: [
         { label:'取消', variant:'btn--ghost', loading:false, onClick:() => closeModal(true) },
@@ -677,7 +750,13 @@
       // 异步关闭确认提示：有未保存改动时，关闭前做一次异步检查
       onClose: () => dirty ? new Promise(res => setTimeout(() => { toast('已放弃未保存的修改', 'warn'); res(); }, 900)) : null,
     });
-    $$('#modalBody input, #modalBody textarea').forEach(el => {
+    renderModels();
+    $('#fetchModelsBtn').onclick = (e) => doFetchModels(p, e.currentTarget);
+    $('#modelFilter').oninput = () => renderModels();
+    $('#modelSelectAll').onclick = () => { modelPicker.items.forEach(x => x.checked = true); dirty = true; renderModels(); };
+    $('#modelInvert').onclick = () => { modelPicker.items.forEach(x => x.checked = !x.checked); dirty = true; renderModels(); };
+    $('#modelClear').onclick = () => { modelPicker.items.forEach(x => x.checked = false); dirty = true; renderModels(); };
+    $$('#modalBody input:not(#modelFilter), #modalBody textarea').forEach(el => {
       el.addEventListener('input', () => { dirty = true; validateForm(false); $('#formError').hidden = true; });
       el.addEventListener('blur', () => validateForm(false));
     });
@@ -715,7 +794,7 @@
       <td data-label="状态"><span class="status-badge ${p.enabled ? 'is-on' : 'is-off'}">${p.enabled ? '已启用' : '已停用'}</span></td>
       <td class="col-actions" data-label="操作"><div class="row-actions">
         <button class="btn btn--ghost btn--xs" data-row="edit" title="编辑">编辑</button>
-        <button class="btn btn--ghost btn--xs" data-row="test" title="测试连接">测试</button>
+        <button class="btn btn--ghost btn--xs" data-row="refresh" title="从上游 /models 刷新并覆盖模型列表">刷新模型</button>
         <button class="btn btn--ghost btn--xs" data-row="toggle" title="启用/停用">${p.enabled ? '停用' : '启用'}</button>
         <button class="btn btn--ghost btn--xs" data-row="delete" title="删除" style="color:var(--color-danger)">删除</button>
       </div></td></tr>`;
@@ -749,13 +828,23 @@
         const p = S.providers.find(x => x.id === id); if (!p) return;
         const action = btn.dataset.row;
         if (action === 'edit') return openProviderForm(p);
-        if (action === 'test') {
+        if (action === 'refresh') {
           btn.classList.add('is-loading'); btn.disabled = true;
-          const res = await post(`/api/providers/${encodeURIComponent(id)}/test`);
+          let d;
+          try { d = await api(`/api/providers/${encodeURIComponent(id)}/models`); }
+          catch (e) { toast(`刷新失败：${e.message || '上游不可用'}`, 'error'); }
           btn.classList.remove('is-loading'); btn.disabled = false;
-          if (res === null) toast('服务未连接：无法测试上游连接', 'warn');
-          else toast(res.ok ? `连接成功 · ${res.latency_ms}ms` : res.message, res.ok ? 'success' : 'error');
-          return;
+          if (!d) { toast('服务未连接：无法刷新模型', 'warn'); return; }
+          const ids = d.data || [], before = (p.models || []).length;
+          // 以上游列表为准，直接覆盖已加入模型
+          const input = { name:p.name, display_name:p.display_name, base_url:p.base_url, api_key:'',
+            color:p.color || '#7c6cff', models:ids, timeout_secs:p.timeout_secs || 120, enabled:p.enabled };
+          try {
+            const res = await put(`/api/providers/${encodeURIComponent(id)}`, input);
+            if (res === null) { p.models = ids; p.aliases = ids.map(m => `@${p.name}/${m}`); p.model_count = ids.length; renderTable(); buildTopology(); offlineHint(); return; }
+          } catch (e) { toast(`写入失败：${e.message}`, 'error'); return; }
+          toast(`已刷新模型：上游 ${ids.length} 个（原 ${before} 个）`, 'success');
+          await loadAll(); return;
         }
         if (action === 'toggle') {
           const res = await post(`/api/providers/${encodeURIComponent(id)}/toggle`);

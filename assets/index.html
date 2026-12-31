@@ -280,6 +280,7 @@
               <li><b>AI_HUB_CONFIG</b> 可指定配置路径；<b>AI_HUB_HOST / AI_HUB_PORT</b> 覆盖监听地址</li>
               <li>默认监听 <b>0.0.0.0</b>，浏览器直接访问端口即可打开同一套 WebUI</li>
               <li><b>protect_v1 = true</b> 时远程调用需 Bearer token；公网建议置于 HTTPS 反代之后</li>
+              <li>模型在管理台填好 Base URL 与 API Key 后由服务端代拉上游 <b>/models</b>，勾选加入，允许 0 个模型保存</li>
             </ul>
           </div>
         </div>
@@ -311,6 +312,8 @@ curl /v1/chat/completions \\
             <div class="docs-api__row"><code>GET/POST /api/providers</code><span>提供商列表 / 新增</span></div>
             <div class="docs-api__row"><code>PUT/DELETE /api/providers/:id</code><span>修改 / 删除</span></div>
             <div class="docs-api__row"><code>POST /api/providers/:id/toggle | /test</code><span>启停 / 连通性测试</span></div>
+            <div class="docs-api__row"><code>POST /api/providers/fetch-models</code><span>临时凭据代拉上游模型（新增表单，不写回配置）</span></div>
+            <div class="docs-api__row"><code>GET /api/providers/:id/models</code><span>已存凭据代拉上游模型（编辑 / 刷新）</span></div>
             <div class="docs-api__row"><code>POST /api/providers/bulk | /reorder</code><span>批量操作 / 拖拽排序</span></div>
             <div class="docs-api__row"><code>GET /api/stats | /api/activity | /api/health</code><span>统计 / 活动 / 健康检查</span></div>
             <div class="docs-api__row"><code>GET /api/requests/active</code><span>活动请求与阶段耗时（链路真实模式数据源）</span></div>
