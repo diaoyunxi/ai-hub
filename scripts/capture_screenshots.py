@@ -29,7 +29,7 @@ document.head.appendChild(s)},700)"""
 TAB = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600)"""
 # 虚拟时间下 CSS 淡入动画不推进，截图前关掉弹窗动画让其直接呈现最终态
 FORM = """setTimeout(()=>{const s=document.createElement('style');
-s.textContent='.modal-overlay,.modal-overlay *{animation:none!important;transition:none!important}';
+s.textContent='.modal-overlay,.modal-overlay *{animation:none!important;transition:none!important}.modal{max-height:96vh!important}';
 document.head.appendChild(s)},100);
 setTimeout(()=>document.getElementById('quickAddBtn').click(),600);
 setTimeout(()=>document.getElementById('fetchModelsBtn')?.click(),1400);
@@ -92,7 +92,7 @@ SHOTS = [
     ("overview-demo",   "index.html", DEMO,          (1440, 1400), 6000),
     ("providers",       "index.html", TAB,           (1440, 1200), 3500),
     ("providers-dark",  "index.html", TAB + ";" + DARK, (1440, 1200), 3500),
-    ("provider-form",   "index.html", FORM,          (1440, 1000), 3500),
+    ("provider-form",   "index.html", FORM,          (1440, 1400), 3500),
     ("docs",            "index.html", DOCS,          (1440, 1400), 3500),
     ("docs-dark",       "index.html", DOCS + ";" + DARK, (1440, 1400), 3500),
     ("overview-mobile", "index.html", None,          (390, 844),  3000),

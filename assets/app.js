@@ -637,7 +637,8 @@
     const prev = $('#colorPreview'); if (prev) prev.style.background = hex;
     const code = $('#colorHex'); if (code) code.textContent = hex;
     const wheel = $('#colorWheel'); if (wheel) wheel.setAttribute('aria-valuenow', String(Math.round(c.hue)));
-    const sat = $('#colorSat'), val = $('#colorVal');
+    const hue = $('#colorHue'), sat = $('#colorSat'), val = $('#colorVal');
+    if (hue) hue.value = Math.round(c.hue);
     if (sat) sat.value = Math.round(c.s * 100);
     if (val) val.value = Math.round(c.v * 100);
     $$('#colorPresets .color-preset').forEach(b =>
@@ -680,7 +681,7 @@
     if (old && !presets.some(x => x.hex.toLowerCase() === old.toLowerCase())) presets.push({ hex:old, custom:true });
     const hex = old || COLOR_PRESETS[0], hsv = hexToHsv(hex);
     colorPicker = { hex, hue: hsv ? hsv.h : 0, s: hsv ? hsv.s : COLOR_S, v: hsv ? hsv.v : COLOR_V,
-      expanded:false, presets, custom: presets.some(x => x.custom && x.hex === old) };
+      expanded:true, presets, custom: presets.some(x => x.custom && x.hex === old) };
     renderColorPresets();
     const wheel = $('#colorWheel'); let dragging = false;
     wheel.addEventListener('pointerdown', (e) => {
@@ -696,12 +697,13 @@
     $('#colorExpand').onclick = () => {
       colorPicker.expanded = !colorPicker.expanded;
       $('#colorAdvanced').hidden = !colorPicker.expanded;
-      $('#colorExpand').textContent = colorPicker.expanded ? '收起精细调整 ▴' : '精细调整 ▾';
+      $('#colorExpand').textContent = colorPicker.expanded ? '收起属性滑块 ▴' : '展开属性滑块 ▾';
       $('#colorExpand').classList.toggle('is-active', colorPicker.expanded);
     };
     const sv = (key, val) => { colorPicker[key] = +val / 100; colorPicker.custom = false;
       colorPicker.hex = hsvToHex(colorPicker.hue, colorPicker.s, colorPicker.v);
       dirty = true; setColorUI(); };
+    $('#colorHue').oninput = (e) => applyHue(+e.target.value);
     $('#colorSat').oninput = (e) => sv('s', e.target.value);
     $('#colorVal').oninput = (e) => sv('v', e.target.value);
   }
@@ -791,12 +793,13 @@
               <div class="color-picker__side">
                 <div class="color-preview" id="colorPreview"></div>
                 <code class="color-hex" id="colorHex"></code>
-                <button class="btn btn--ghost btn--xs" id="colorExpand" type="button">精细调整 ▾</button>
+                <button class="btn btn--ghost btn--xs is-active" id="colorExpand" type="button">收起属性滑块 ▴</button>
               </div>
             </div>
-            <div class="color-picker__advanced" id="colorAdvanced" hidden>
+            <div class="color-picker__advanced" id="colorAdvanced">
+              <label class="color-slider"><span>色相</span><input type="range" id="colorHue" min="0" max="359" aria-label="色相" /></label>
               <label class="color-slider"><span>饱和度</span><input type="range" id="colorSat" min="0" max="100" aria-label="饱和度" /></label>
-              <label class="color-slider"><span>明度</span><input type="range" id="colorVal" min="0" max="100" aria-label="明度" /></label>
+              <label class="color-slider"><span>亮度</span><input type="range" id="colorVal" min="0" max="100" aria-label="亮度" /></label>
             </div>
             <div class="color-picker__presets" id="colorPresets"></div>
             <span class="field__help">点击或拖动色环取色相，预设点一键选用；拓扑节点、表格图标与标识使用</span>
@@ -885,7 +888,7 @@
     $('#modelSelectAll').onclick = () => { modelPicker.items.forEach(x => x.checked = true); dirty = true; renderModels(); };
     $('#modelInvert').onclick = () => { modelPicker.items.forEach(x => x.checked = !x.checked); dirty = true; renderModels(); };
     $('#modelClear').onclick = () => { modelPicker.items.forEach(x => x.checked = false); dirty = true; renderModels(); };
-    $$('#modalBody input:not(#modelFilter):not(#colorSat):not(#colorVal), #modalBody textarea').forEach(el => {
+    $$('#modalBody input:not(#modelFilter):not(#colorHue):not(#colorSat):not(#colorVal), #modalBody textarea').forEach(el => {
       el.addEventListener('input', () => { dirty = true; validateForm(false); $('#formError').hidden = true; });
       el.addEventListener('blur', () => validateForm(false));
     });
