@@ -596,6 +596,116 @@
   $('#modalHead').addEventListener('pointerup', endDrag);
   $('#modalHead').addEventListener('pointercancel', endDrag);
 
+  /* ---------------- 强调色：色相环 + 预设点 + 可展开 HSV ---------------- */
+  const COLOR_PRESETS = ['#7c6cff', '#4d8dff', '#38bfa0', '#ff9a6c', '#ff6cb5', '#e8a13a'];
+  const COLOR_S = 0.72, COLOR_V = 0.94; // 色环默认饱和度 / 明度，保证明暗主题下协调
+  let colorPicker = { hex:'#7c6cff', hue:0, s:COLOR_S, v:COLOR_V, expanded:false, presets:[], custom:false };
+
+  function hsvToHex(h, s, v) {
+    const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) [r, g, b] = [c, x, 0];
+    else if (h < 120) [r, g, b] = [x, c, 0];
+    else if (h < 180) [r, g, b] = [0, c, x];
+    else if (h < 240) [r, g, b] = [0, x, c];
+    else if (h < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    const hex = (n) => Math.round((n + m) * 255).toString(16).padStart(2, '0');
+    return `#${hex(r)}${hex(g)}${hex(b)}`;
+  }
+  function hexToHsv(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16 & 255) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    let h = 0;
+    if (d) {
+      if (max === r) h = 60 * (((g - b) / d) % 6);
+      else if (max === g) h = 60 * ((b - r) / d + 2);
+      else h = 60 * ((r - g) / d + 4);
+    }
+    if (h < 0) h += 360;
+    return { h, s: max ? d / max : 0, v: max };
+  }
+  function setColorUI() {
+    const c = colorPicker, hex = c.hex;
+    const rad = (c.hue - 90) * Math.PI / 180;
+    const ptr = $('#colorPointer');
+    if (ptr) { ptr.style.left = `${50 + 42 * Math.cos(rad)}%`; ptr.style.top = `${50 + 42 * Math.sin(rad)}%`; }
+    const hole = $('#colorHole'); if (hole) hole.style.background = hex;
+    const prev = $('#colorPreview'); if (prev) prev.style.background = hex;
+    const code = $('#colorHex'); if (code) code.textContent = hex;
+    const wheel = $('#colorWheel'); if (wheel) wheel.setAttribute('aria-valuenow', String(Math.round(c.hue)));
+    const sat = $('#colorSat'), val = $('#colorVal');
+    if (sat) sat.value = Math.round(c.s * 100);
+    if (val) val.value = Math.round(c.v * 100);
+    $$('#colorPresets .color-preset').forEach(b =>
+      b.classList.toggle('is-active', colorPicker.presets[+b.dataset.ci]?.hex.toLowerCase() === hex.toLowerCase()));
+  }
+  function renderColorPresets() {
+    const el = $('#colorPresets'); if (!el) return;
+    el.innerHTML = colorPicker.presets.map((c, i) =>
+      `<button type="button" class="color-preset" data-ci="${i}" style="--sw:${esc(c.hex)}" title="${esc(c.hex)}${c.custom ? ' · 当前配置' : ''}" aria-label="选择颜色 ${esc(c.hex)}"></button>`).join('');
+    $$('#colorPresets .color-preset').forEach(b => b.onclick = () => {
+      const c = colorPicker.presets[+b.dataset.ci];
+      colorPicker.custom = !!c.custom;
+      colorPicker.hex = c.hex;
+      const hsv = hexToHsv(c.hex);
+      if (hsv) { colorPicker.hue = hsv.h; colorPicker.s = hsv.s; colorPicker.v = hsv.v; }
+      dirty = true; setColorUI();
+    });
+    setColorUI();
+  }
+  /// 默认模式：纯色相环（S/V 固定）；展开精细调整后按当前 S/V 生成
+  function applyHue(h) {
+    const c = colorPicker;
+    c.hue = (h + 360) % 360;
+    c.custom = false;
+    c.s = c.expanded ? c.s : COLOR_S;
+    c.v = c.expanded ? c.v : COLOR_V;
+    c.hex = hsvToHex(c.hue, c.s, c.v);
+    dirty = true; setColorUI();
+  }
+  function wheelFromEvent(e) {
+    const w = $('#colorWheel'); if (!w) return;
+    const r = w.getBoundingClientRect();
+    const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    applyHue(Math.atan2(dy, dx) * 180 / Math.PI + 90);
+  }
+  function initColorPicker(p) {
+    const presets = COLOR_PRESETS.map(hex => ({ hex, custom:false }));
+    const old = (p && p.color || '').trim();
+    // 旧配置里的自定义 HEX 收进预设点，不重选就原样写回
+    if (old && !presets.some(x => x.hex.toLowerCase() === old.toLowerCase())) presets.push({ hex:old, custom:true });
+    const hex = old || COLOR_PRESETS[0], hsv = hexToHsv(hex);
+    colorPicker = { hex, hue: hsv ? hsv.h : 0, s: hsv ? hsv.s : COLOR_S, v: hsv ? hsv.v : COLOR_V,
+      expanded:false, presets, custom: presets.some(x => x.custom && x.hex === old) };
+    renderColorPresets();
+    const wheel = $('#colorWheel'); let dragging = false;
+    wheel.addEventListener('pointerdown', (e) => {
+      dragging = true; wheel.setPointerCapture(e.pointerId); wheel.focus(); wheelFromEvent(e); e.preventDefault();
+    });
+    wheel.addEventListener('pointermove', (e) => { if (dragging) wheelFromEvent(e); });
+    const stop = () => { dragging = false; };
+    wheel.addEventListener('pointerup', stop); wheel.addEventListener('pointercancel', stop);
+    wheel.addEventListener('keydown', (e) => {
+      const d = e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -5 : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 5 : 0;
+      if (d) { e.preventDefault(); applyHue(colorPicker.hue + d); }
+    });
+    $('#colorExpand').onclick = () => {
+      colorPicker.expanded = !colorPicker.expanded;
+      $('#colorAdvanced').hidden = !colorPicker.expanded;
+      $('#colorExpand').textContent = colorPicker.expanded ? '收起精细调整 ▴' : '精细调整 ▾';
+      $('#colorExpand').classList.toggle('is-active', colorPicker.expanded);
+    };
+    const sv = (key, val) => { colorPicker[key] = +val / 100; colorPicker.custom = false;
+      colorPicker.hex = hsvToHex(colorPicker.hue, colorPicker.s, colorPicker.v);
+      dirty = true; setColorUI(); };
+    $('#colorSat').oninput = (e) => sv('s', e.target.value);
+    $('#colorVal').oninput = (e) => sv('v', e.target.value);
+  }
+
   /* ---------------- 表单：实时验证 / 提交加载 / 错误处理 ---------------- */
   // 模型选择器状态：items 为当前列表，fetched 表示已成功拉取过上游列表
   let modelPicker = { items: [], initial: [], fetched: false };
@@ -671,8 +781,26 @@
         <div class="field" data-field="api_key"><label class="field__label" for="fKey">API Key</label>
           <input id="fKey" type="password" value="" placeholder="${p && p.key_hint ? '留空则保持原密钥（'+esc(p.key_hint)+'）' : 'sk-…'}" />
           <span class="field__help">留空不修改；密钥仅存于服务端 config.toml</span></div>
-        <div class="field" data-field="color"><label class="field__label" for="fColor">强调色</label>
-          <input id="fColor" type="text" value="${v('color','#7c6cff')}" placeholder="#7c6cff" /><span class="field__help">拓扑节点与图标使用</span></div>
+        <div class="field" data-field="color"><label class="field__label">强调色</label>
+          <div class="color-picker">
+            <div class="color-picker__main">
+              <div class="color-wheel" id="colorWheel" role="slider" tabindex="0" aria-label="色相环" aria-valuemin="0" aria-valuemax="359" aria-valuenow="0">
+                <div class="color-wheel__hole" id="colorHole"></div>
+                <div class="color-wheel__pointer" id="colorPointer"></div>
+              </div>
+              <div class="color-picker__side">
+                <div class="color-preview" id="colorPreview"></div>
+                <code class="color-hex" id="colorHex"></code>
+                <button class="btn btn--ghost btn--xs" id="colorExpand" type="button">精细调整 ▾</button>
+              </div>
+            </div>
+            <div class="color-picker__advanced" id="colorAdvanced" hidden>
+              <label class="color-slider"><span>饱和度</span><input type="range" id="colorSat" min="0" max="100" aria-label="饱和度" /></label>
+              <label class="color-slider"><span>明度</span><input type="range" id="colorVal" min="0" max="100" aria-label="明度" /></label>
+            </div>
+            <div class="color-picker__presets" id="colorPresets"></div>
+            <span class="field__help">点击或拖动色环取色相，预设点一键选用；拓扑节点、表格图标与标识使用</span>
+          </div></div>
         <div class="field span-2" data-field="models"><label class="field__label">模型 <span class="field__label-note">从上游接口获取并勾选加入 · 允许 0 个</span></label>
           <div class="model-picker">
             <div class="model-picker__bar">
@@ -701,7 +829,7 @@
     return {
       name: $('#fName').value.trim(), display_name: $('#fDisplay').value.trim(),
       base_url: $('#fBase').value.trim(), api_key: $('#fKey').value,
-      color: $('#fColor').value.trim() || '#7c6cff',
+      color: colorPicker.hex,
       models: modelPicker.fetched ? modelPicker.items.filter(x => x.checked).map(x => x.id) : modelPicker.initial,
       timeout_secs: Number($('#fTimeout').value) || 120, enabled: $('#fEnabled').checked,
     };
@@ -750,13 +878,14 @@
       // 异步关闭确认提示：有未保存改动时，关闭前做一次异步检查
       onClose: () => dirty ? new Promise(res => setTimeout(() => { toast('已放弃未保存的修改', 'warn'); res(); }, 900)) : null,
     });
+    initColorPicker(p);
     renderModels();
     $('#fetchModelsBtn').onclick = (e) => doFetchModels(p, e.currentTarget);
     $('#modelFilter').oninput = () => renderModels();
     $('#modelSelectAll').onclick = () => { modelPicker.items.forEach(x => x.checked = true); dirty = true; renderModels(); };
     $('#modelInvert').onclick = () => { modelPicker.items.forEach(x => x.checked = !x.checked); dirty = true; renderModels(); };
     $('#modelClear').onclick = () => { modelPicker.items.forEach(x => x.checked = false); dirty = true; renderModels(); };
-    $$('#modalBody input:not(#modelFilter), #modalBody textarea').forEach(el => {
+    $$('#modalBody input:not(#modelFilter):not(#colorSat):not(#colorVal), #modalBody textarea').forEach(el => {
       el.addEventListener('input', () => { dirty = true; validateForm(false); $('#formError').hidden = true; });
       el.addEventListener('blur', () => validateForm(false));
     });

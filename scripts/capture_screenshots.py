@@ -27,7 +27,11 @@ const s=document.createElement('style');
 s.textContent='*,*::before,*::after{transition:none!important;animation:none!important}';
 document.head.appendChild(s)},700)"""
 TAB = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600)"""
-FORM = """setTimeout(()=>document.getElementById('quickAddBtn').click(),600);
+# 虚拟时间下 CSS 淡入动画不推进，截图前关掉弹窗动画让其直接呈现最终态
+FORM = """setTimeout(()=>{const s=document.createElement('style');
+s.textContent='.modal-overlay,.modal-overlay *{animation:none!important;transition:none!important}';
+document.head.appendChild(s)},100);
+setTimeout(()=>document.getElementById('quickAddBtn').click(),600);
 setTimeout(()=>document.getElementById('fetchModelsBtn')?.click(),1400);
 setTimeout(()=>document.querySelectorAll('#modelList input[data-model]').forEach((el,i)=>{if(i<3)el.click()}),1900)"""
 DOCS = """setTimeout(()=>document.querySelector('.tab[data-tab="docs"]').click(),600)"""
