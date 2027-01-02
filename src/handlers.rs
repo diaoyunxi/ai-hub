@@ -549,6 +549,49 @@ async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, c
     }))).into_response())
 }
 
+// ---------------------------------------------------------------- Auto 管理接口
+
+#[derive(Debug, Deserialize)]
+pub struct AutoInput {
+    #[serde(default)] pub enabled: Option<bool>,
+    #[serde(default)] pub order: Option<Vec<String>>,
+}
+
+/// GET /api/auto —— 顺序链、全量别名、限流配额、冷却倒计时、最近结果与命中计数
+pub async fn get_auto(State(st): State<AppState>) -> Response {
+    let cfg = st.config.read().await;
+    let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
+    let items: Vec<(String, Option<LimitRule>)> = all.iter()
+        .map(|a| (a.clone(), effective_limit(&cfg, a))).collect();
+    let limits = st.limit_view_all(&items).await;
+    let (hits, last, cooldown) = st.auto_view().await;
+    ok_json(json!({
+        "enabled": cfg.auto.enabled,
+        "order": cfg.auto_chain(), "all": all,
+        "hits": hits, "last": last, "cooldown": cooldown, "limits": limits,
+    }))
+}
+
+/// PUT /api/auto —— 保存总开关与拖拽后的顺序链，即时写回 config.toml
+pub async fn put_auto(State(st): State<AppState>, Json(i): Json<AutoInput>) -> ApiResult<Response> {
+    let mut cfg = st.config.write().await;
+    if let Some(v) = i.enabled { cfg.auto.enabled = v; }
+    if let Some(o) = i.order {
+        let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
+        let order: Vec<String> = o.into_iter().map(|x| x.trim().to_string())
+            .filter(|x| all.contains(x)).collect();
+        cfg.auto.order = Some(order);
+    }
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "enabled": cfg.auto.enabled, "order": cfg.auto_chain() })))
+}
+
+/// POST /api/auto/reset —— 清空冷却
+pub async fn reset_auto(State(st): State<AppState>) -> Response {
+    st.auto_reset_cooldown().await;
+    ok_json(json!({ "ok": true }))
+}
+
 /// 转发 SSE，并把每个 data 事件里的 model 字段改回对外别名
 fn patched_stream<S>(upstream: S, alias: String, st: AppState, req_id: String) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>>
 where S: futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> {
