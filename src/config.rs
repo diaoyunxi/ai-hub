@@ -169,10 +169,14 @@ pub struct LimitRule {
     /// requests = 按请求次数；tokens = 按响应 total_tokens
     #[serde(default = "default_metric")]
     pub metric: String,
+    /// shared = 整体共享一个窗口；per_key = 每个 API Key 各自一个窗口
+    #[serde(default = "default_scope")]
+    pub scope: String,
 }
 
 fn default_window_kind() -> String { "sliding".into() }
 fn default_metric() -> String { "requests".into() }
+fn default_scope() -> String { "shared".into() }
 
 impl LimitRule {
     pub fn is_time(&self) -> bool { self.kind.is_empty() || self.kind == "time" }

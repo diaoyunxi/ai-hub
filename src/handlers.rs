@@ -438,7 +438,7 @@ async fn dispatch(
     }
     let current = st.key_current(&provider.id).await;
     let start = current.as_ref()
-        .and_then(|fp| keys.iter().position(|k| key_fp(k) == fp))
+        .and_then(|fp| keys.iter().position(|k| key_fp(k).as_str() == fp.as_str()))
         .unwrap_or(0);
     let order: Vec<usize> = (start..keys.len()).chain(0..start).collect();
     let cooling = st.key_cooldowns().await;
