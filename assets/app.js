@@ -123,13 +123,18 @@
   };
 
   /* ---------------- Auto 模型：顺序链 / 冷却 / 命中统计 ---------------- */
-  let autoState = { enabled:true, cooldown_secs:60, order:[], all:[], hits:{}, last:{}, cooldown:{} };
+  let autoState = { enabled:true, order:[], all:[], hits:{}, last:{}, cooldown:{}, limits:{} };
   let autoTimer = 0;
 
   async function loadAuto() {
     try { const d = await api('/api/auto'); if (d && Array.isArray(d.all)) autoState = d; }
     catch (e) { /* 服务未连接时保留已有数据 */ }
     renderAuto();
+  }
+  function autoLimit(alias) {
+    const q = autoState.limits[alias];
+    if (!q || !q.enabled) return '<span class="auto-item__quota">限流未配置</span>';
+    return `<span class="auto-item__quota ${q.remaining === 0 ? 'is-full' : ''}">剩余 ${q.remaining}/${q.max} · 重置 ${q.reset_secs}s</span>`;
   }
   function autoStatus(alias) {
     const c = autoState.cooldown[alias], l = autoState.last[alias];
@@ -148,13 +153,13 @@
         <span class="auto-item__handle" title="拖拽排序">⋮⋮</span>
         <span class="auto-item__idx">${i + 1}</span>
         <div class="auto-item__main"><code>${esc(a)}</code>
-          <div class="auto-item__meta">${autoStatus(a)}<span class="auto-item__hits">命中 ${st.hits[a] || 0}</span></div></div>
+          <div class="auto-item__meta">${autoStatus(a)}${autoLimit(a)}<span class="auto-item__hits">命中 ${st.hits[a] || 0}</span></div></div>
         <button class="btn btn--ghost btn--xs" data-auto-remove="${esc(a)}" title="移出顺序链">移出</button>
       </div>`).join('');
     const rest = st.all.filter(a => !st.order.includes(a));
     pool.innerHTML = rest.map(a => `
       <div class="auto-item auto-item--pool" data-alias="${esc(a)}">
-        <div class="auto-item__main"><code>${esc(a)}</code><div class="auto-item__meta">${autoStatus(a)}</div></div>
+        <div class="auto-item__main"><code>${esc(a)}</code><div class="auto-item__meta">${autoStatus(a)}${autoLimit(a)}</div></div>
         <button class="btn btn--secondary btn--xs" data-auto-add="${esc(a)}">加入</button>
       </div>`).join('');
     $('#autoChainEmpty').hidden = st.order.length > 0;
@@ -844,7 +849,7 @@
 
   /* ---------------- 表单：实时验证 / 提交加载 / 错误处理 ---------------- */
   // 模型选择器状态：items 为当前列表，fetched 表示已成功拉取过上游列表
-  let modelPicker = { items: [], initial: [], fetched: false };
+  let modelPicker = { items: [], initial: [], fetched: false, limitOpen: '' };
   let dirty = false;
 
   function setModelHint(msg, kind) {
@@ -856,12 +861,56 @@
     const on = modelPicker.items.filter(x => x.checked).length;
     el.textContent = `${modelPicker.fetched ? '上游' : '已加入'} ${modelPicker.items.length} 个 · 已选 ${on} 个`;
   }
+  /* ---- 限流规则编辑器（时间窗口；窗口类型与计量维度可配置） ---- */
+  function limitSummary(r) {
+    if (!r || !r.enabled) return '未配置';
+    return `${r.window_secs}s · ${r.window_kind === 'fixed' ? '固定' : '滑动'} · ${r.metric === 'tokens' ? 'Token' : '请求'} ≤ ${r.max_requests}`;
+  }
+  function limitEditorHTML(id, r, kind) {
+    const on = !!(r && r.enabled);
+    const w = r ? (r.window_secs || 60) : 60, m = r ? (r.max_requests || 10) : 10;
+    const wk = r && r.window_kind || 'sliding', mt = r && r.metric || 'requests';
+    return `<div class="limit-editor" data-limit-kind="${kind}" data-limit-id="${esc(id)}">
+      <label class="switch"><input type="checkbox" data-limit-enabled ${on ? 'checked' : ''} /><span class="switch__track"></span><span>${kind === 'provider' ? '启用提供商级默认规则' : '单独覆盖（优先于提供商级）'}</span></label>
+      <div class="limit-editor__row">
+        <label class="field field--inline"><span class="field__label">窗口（秒）</span><input type="number" min="1" max="86400" data-limit-window value="${w}" /></label>
+        <label class="field field--inline"><span class="field__label">上限</span><input type="number" min="1" max="1000000" data-limit-max value="${m}" /></label>
+        <label class="field field--inline"><span class="field__label">窗口类型</span><select data-limit-window-kind>
+          <option value="sliding" ${wk === 'sliding' ? 'selected' : ''}>滑动</option><option value="fixed" ${wk === 'fixed' ? 'selected' : ''}>固定</option></select></label>
+        <label class="field field--inline"><span class="field__label">计量</span><select data-limit-metric>
+          <option value="requests" ${mt === 'requests' ? 'selected' : ''}>请求数</option><option value="tokens" ${mt === 'tokens' ? 'selected' : ''}>Token</option></select></label>
+        ${kind === 'model' ? '<button class="btn btn--ghost btn--xs" type="button" data-limit-clear>清除覆盖</button>' : ''}
+      </div>
+      <span class="field__help" data-limit-hint></span>
+    </div>`;
+  }
+  function readLimitEditor(el) {
+    if (!el) return { rule: null, ok: true };
+    const num = (sel) => Number(el.querySelector(sel)?.value || 0);
+    const on = !!el.querySelector('[data-limit-enabled]')?.checked;
+    const w = num('[data-limit-window]'), m = num('[data-limit-max]');
+    const rule = { kind:'time', enabled:on, window_secs:w, max_requests:m,
+      window_kind: el.querySelector('[data-limit-window-kind]')?.value || 'sliding',
+      metric: el.querySelector('[data-limit-metric]')?.value || 'requests' };
+    const ok = !on || (w >= 1 && w <= 86400 && m >= 1 && m <= 1000000);
+    const hint = el.querySelector('[data-limit-hint]');
+    if (hint) { hint.textContent = ok ? (on ? limitSummary(rule) : '未启用') : '窗口 1~86400 秒、上限 1~1000000'; hint.classList.toggle('is-error', !ok); }
+    return { rule, ok };
+  }
+  function bindLimitEditor(el, onChange) {
+    $$(el + ' input, ' + el + ' select').forEach(x => x.addEventListener('input', () => { readLimitEditor($(el)); dirty = true; if (onChange) onChange(); }));
+    readLimitEditor($(el));
+  }
   function renderModels() {
     const list = $('#modelList'); if (!list) return;
     const kw = ($('#modelFilter')?.value || '').trim().toLowerCase();
     const shown = modelPicker.items.filter(x => !kw || x.id.toLowerCase().includes(kw));
     list.innerHTML = shown.length
-      ? shown.map(x => `<label class="model-opt ${x.checked ? 'is-on' : ''}"><input type="checkbox" data-model="${esc(x.id)}" ${x.checked ? 'checked' : ''} /><span>${esc(x.id)}</span></label>`).join('')
+      ? shown.map(x => `<div class="model-opt ${x.checked ? 'is-on' : ''}" data-model-row="${esc(x.id)}">
+          <div class="model-opt__main"><label><input type="checkbox" data-model="${esc(x.id)}" ${x.checked ? 'checked' : ''} /><span>${esc(x.id)}</span></label>
+            <button class="btn btn--ghost btn--xs model-opt__limit" type="button" data-model-limit="${esc(x.id)}" title="配置该模型的时间限流">限流${x.limit && x.limit.enabled ? ' · ' + esc(limitSummary(x.limit)) : ''}</button></div>
+          ${modelPicker.limitOpen === x.id ? `<div class="model-opt__editor">${limitEditorHTML(x.id, x.limit, 'model')}</div>` : ''}
+        </div>`).join('')
       : `<div class="model-picker__none">${kw ? '没有匹配的模型' : '上游未返回任何模型，可稍后刷新'}</div>`;
     $$('#modelList input[data-model]').forEach(el => el.onchange = () => {
       const it = modelPicker.items.find(x => x.id === el.dataset.model);
@@ -869,6 +918,26 @@
       el.closest('.model-opt').classList.toggle('is-on', el.checked);
       updateModelCount();
       dirty = true;
+    });
+    $$('[data-model-limit]', list).forEach(b => b.onclick = () => {
+      modelPicker.limitOpen = modelPicker.limitOpen === b.dataset.modelLimit ? '' : b.dataset.modelLimit;
+      renderModels();
+    });
+    $$('.model-opt__editor .limit-editor', list).forEach(ed => {
+      const id = ed.dataset.limitId;
+      const it = modelPicker.items.find(x => x.id === id);
+      const sync = () => {
+        if (!it) return;
+        const { rule, ok } = readLimitEditor(ed);
+        if (ok) { it.limit = rule.enabled ? rule : null; dirty = true; }
+        const btn = $(`[data-model-limit="${CSS.escape(id)}"]`, list);
+        if (btn) btn.textContent = `限流${it.limit && it.limit.enabled ? ' · ' + limitSummary(it.limit) : ''}`;
+      };
+      $$('input, select', ed).forEach(el => el.addEventListener('input', sync));
+      const clear = $('[data-limit-clear]', ed);
+      if (clear) clear.onclick = () => { if (it) { it.limit = null; dirty = true; }
+        modelPicker.limitOpen = ''; renderModels(); };
+      readLimitEditor(ed);
     });
     $('#modelTools').hidden = modelPicker.items.length === 0;
     updateModelCount();
@@ -893,7 +962,9 @@
     const ids = d.data || [];
     const prev = new Set(modelPicker.items.filter(x => x.checked).map(x => x.id));
     // 以上游列表为准：上游已下线的自动移除，上游新增的默认不勾选，原先加入的保持勾选
-    modelPicker.items = ids.map(id => ({ id, checked: prev.has(id) }));
+    const prevLimits = new Map(modelPicker.items.map(x => [x.id, x.limit]));
+    modelPicker.items = ids.map(id => ({ id, checked: prev.has(id), limit: prevLimits.get(id) || null }));
+    modelPicker.limitOpen = '';
     modelPicker.fetched = true;
     $('#modelFilter').value = '';
     setModelHint(ids.length
@@ -955,6 +1026,8 @@
             <div class="model-picker__hint" id="modelHint">填好 Base URL 与 API Key 后点「从上游获取模型」，只勾选需要加入的模型；不拉取时保留原有模型，也可以 0 个模型直接保存。</div>
           </div>
           <span class="field__error"></span></div>
+        <div class="field span-2" data-field="limit"><label class="field__label">限流规则 · 时间窗口 <span class="field__label-note">为 Auto 顺序链提供预判数据</span></label>
+          <div id="providerLimit"></div><span class="field__error"></span></div>
         <div class="field" data-field="timeout_secs"><label class="field__label" for="fTimeout">超时（秒）</label>
           <input id="fTimeout" type="number" min="1" max="3600" value="${v('timeout_secs',120)}" /><span class="field__error"></span></div>
         <div class="field"><span class="field__label">启用状态</span>
@@ -967,6 +1040,8 @@
       name: $('#fName').value.trim(), display_name: $('#fDisplay').value.trim(),
       base_url: $('#fBase').value.trim(), api_key: $('#fKey').value,
       color: colorPicker.hex,
+      limit: readLimitEditor($('#providerLimit .limit-editor')).rule,
+      model_limits: Object.fromEntries(modelPicker.items.filter(x => x.limit).map(x => [x.id, x.limit])),
       models: modelPicker.fetched ? modelPicker.items.filter(x => x.checked).map(x => x.id) : modelPicker.initial,
       timeout_secs: Number($('#fTimeout').value) || 120, enabled: $('#fEnabled').checked,
     };
@@ -982,11 +1057,16 @@
     if (showAll || f.name) set('name', !f.name ? '必填：前缀名不能为空' : /[\/@\s]/.test(f.name) ? '不能包含 / @ 或空白字符' : '');
     if (showAll || f.base_url) set('base_url', /^https?:\/\//.test(f.base_url) ? '' : '需以 http:// 或 https:// 开头');
     if (showAll || f.timeout_secs) set('timeout_secs', f.timeout_secs >= 1 && f.timeout_secs <= 3600 ? '' : '范围 1~3600 秒');
+    if (showAll) {
+      let limitOk = readLimitEditor($('#providerLimit .limit-editor')).ok;
+      $$('#modelList .model-opt__editor .limit-editor').forEach(ed => { if (!readLimitEditor(ed).ok) limitOk = false; });
+      set('limit', limitOk ? '' : '窗口 1~86400 秒、上限 1~1000000');
+    }
     return ok;
   }
   function openProviderForm(p = null, prefill = null) {
     dirty = false;
-    modelPicker = { items: (p ? (p.models || []).slice() : []).map(id => ({ id, checked:true })), initial: (p ? (p.models || []).slice() : []), fetched:false };
+    modelPicker = { items: (p ? (p.models || []).slice() : []).map(id => ({ id, checked:true, limit: (p.model_limits || {})[id] || null })), initial: (p ? (p.models || []).slice() : []), fetched:false, limitOpen:'' };
     openModal({
       title: p ? '编辑提供商' : '添加提供商',
       subtitle: p ? `ID: ${p.id} · 修改后即时写回 config.toml` : '接入一个 OpenAI 兼容的 AI 服务',
@@ -1016,6 +1096,8 @@
       onClose: () => dirty ? new Promise(res => setTimeout(() => { toast('已放弃未保存的修改', 'warn'); res(); }, 900)) : null,
     });
     initColorPicker(p);
+    $('#providerLimit').innerHTML = limitEditorHTML(p ? p.id : '', p ? p.limit : null, 'provider');
+    bindLimitEditor('#providerLimit .limit-editor');
     renderModels();
     $('#fetchModelsBtn').onclick = (e) => doFetchModels(p, e.currentTarget);
     $('#modelFilter').oninput = () => renderModels();

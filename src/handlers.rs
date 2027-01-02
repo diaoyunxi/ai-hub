@@ -1,5 +1,5 @@
-use crate::config::{Config, Provider};
-use crate::state::{AppState, Phase};
+use crate::config::{Config, LimitRule, Provider};
+use crate::state::{AppState, Phase, FALLBACK_COOLDOWN_SECS};
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -8,6 +8,7 @@ use axum::Json;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------- 通用返回
@@ -45,6 +46,8 @@ pub struct ProviderInput {
     #[serde(default = "input_true")] pub enabled: bool,
     #[serde(default = "input_color")] pub color: String,
     #[serde(default = "input_timeout")] pub timeout_secs: u64,
+    #[serde(default)] pub limit: Option<LimitRule>,
+    #[serde(default)] pub model_limits: HashMap<String, LimitRule>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +56,7 @@ struct ProviderView {
     aliases: Vec<String>,
     key_hint: String,
     model_count: usize,
+    limit_summary: String,
 }
 
 fn view(p: &Provider) -> ProviderView {
@@ -63,7 +67,8 @@ fn view(p: &Provider) -> ProviderView {
         let tail: String = p.api_key.chars().rev().take(4).collect::<String>().chars().rev().collect();
         format!("••••••••{}", tail)
     };
-    ProviderView { provider: p.clone(), aliases, key_hint, model_count: p.models.len() }
+    let limit_summary = p.limit.as_ref().map(|r| r.summary()).unwrap_or_else(|| "未配置".into());
+    ProviderView { provider: p.clone(), aliases, key_hint, model_count: p.models.len(), limit_summary }
 }
 
 fn validate(i: &ProviderInput) -> ApiResult<()> {
@@ -80,6 +85,13 @@ fn validate(i: &ProviderInput) -> ApiResult<()> {
     if i.timeout_secs == 0 || i.timeout_secs > 3600 {
         return Err(bad("超时时间需在 1~3600 秒之间"));
     }
+    let rules = i.limit.iter().chain(i.model_limits.values());
+    for r in rules {
+        if !r.valid() { return Err(bad("限流窗口需 1~86400 秒、上限需 1~1000000")); }
+        if !r.is_time() { return Err(bad("目前仅支持时间窗口类限流规则")); }
+        if !["sliding", "fixed"].contains(&r.window_kind.as_str()) { return Err(bad("窗口类型仅支持 sliding / fixed")); }
+        if !["requests", "tokens"].contains(&r.metric.as_str()) { return Err(bad("计量维度仅支持 requests / tokens")); }
+    }
     Ok(())
 }
 
@@ -95,6 +107,10 @@ fn to_provider(i: ProviderInput, id: String) -> Provider {
         protocol: "openai".into(),
         color: if i.color.trim().is_empty() { input_color() } else { i.color.trim().to_string() },
         timeout_secs: i.timeout_secs,
+        limit: i.limit.filter(|r| r.valid() && r.is_time() && r.enabled),
+        model_limits: i.model_limits.into_iter()
+            .filter(|(k, r)| !k.trim().is_empty() && i.models.iter().any(|m| m.trim() == k.trim()) && r.valid() && r.is_time() && r.enabled)
+            .collect(),
     }
 }
 
@@ -354,9 +370,26 @@ async fn attempt(st: &AppState, provider: &Provider, body: &Value) -> Result<req
     Err(AttemptErr { status, reason, retryable, bytes })
 }
 
+/// 某别名实际生效的限流规则（模型级覆盖优先）
+fn effective_limit(cfg: &Config, alias: &str) -> Option<LimitRule> {
+    let (p, origin) = cfg.resolve(alias)?;
+    p.limit_of(&origin).cloned()
+}
+
+/// 冷却时长：取限流规则窗口；未配置规则时用内置兜底
+fn cooldown_for(rule: Option<&LimitRule>) -> u64 {
+    rule.filter(|r| r.active()).map(|r| r.window_secs).unwrap_or(FALLBACK_COOLDOWN_SECS)
+}
+
+fn local_429(msg: &str) -> Response {
+    (StatusCode::TOO_MANY_REQUESTS, Json(json!({
+        "error": { "message": msg, "type": "rate_limit_error" }
+    }))).into_response()
+}
+
 /// 把一次成功的上游响应转成对外响应（含 SSE 改写、阶段推进与统计）
 async fn forward_response(
-    st: &AppState, resp: reqwest::Response, out_model: &str, req_id: &str,
+    st: &AppState, resp: reqwest::Response, out_model: &str, limit_alias: Option<&str>, req_id: &str,
     provider_name: &str, started: Instant, stream: bool,
 ) -> ApiResult<Response> {
     let status = resp.status();
@@ -364,6 +397,7 @@ async fn forward_response(
     st.set_phase(req_id, Phase::Response).await;
 
     if stream && status.is_success() {
+        if let Some(a) = limit_alias { st.limit_settle_tokens(a, 0).await; }
         let body_stream = patched_stream(resp.bytes_stream(), out_model.to_string(), st.clone(), req_id.to_string());
         st.record(provider_name, out_model, status.as_u16(), true, started.elapsed().as_millis() as u64, true).await;
         return Ok(Response::builder()
@@ -383,6 +417,10 @@ async fn forward_response(
     let mut v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({
         "error": { "message": "上游返回非 JSON 内容", "raw": String::from_utf8_lossy(&bytes).chars().take(500).collect::<String>() }
     }));
+    if let Some(a) = limit_alias {
+        let tokens = v.get("usage").and_then(|u| u.get("total_tokens")).and_then(Value::as_u64).unwrap_or(0);
+        st.limit_settle_tokens(a, tokens).await;
+    }
     if v.is_object() { v["model"] = json!(out_model); }
     st.set_phase(req_id, Phase::Writeback).await;
     st.record(provider_name, out_model, status.as_u16(), status.is_success(), started.elapsed().as_millis() as u64, stream).await;
@@ -418,6 +456,19 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
         }
     };
     let alias = provider.alias(&origin);
+    let rule = effective_limit(&cfg, &alias);
+    // 本地预判：达上限时不发上游；直接指定该别名则排队等窗口重置
+    let (mut exceeded, mut view) = st.limit_reserve(&alias, rule.as_ref()).await;
+    if exceeded {
+        let wait = view.reset_secs.min(provider.timeout_secs);
+        if wait > 0 { tokio::time::sleep(Duration::from_secs(wait)).await; }
+        (exceeded, view) = st.limit_reserve(&alias, rule.as_ref()).await;
+        if exceeded {
+            st.record(&provider.name, &alias, 429, false, started.elapsed().as_millis() as u64, stream).await;
+            return Ok(local_429(&format!("本地限流：{}（{}），窗口 {}s 后重置", alias, view.summary, view.reset_secs)));
+        }
+    }
+
     let req_id = st.begin_request(&provider.name, &alias, &origin, stream).await;
     body["model"] = json!(origin);
     st.set_phase(&req_id, Phase::Upstream).await;
@@ -431,10 +482,10 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
             return Ok((code, Json(error_body(&e.bytes, &e.reason))).into_response());
         }
     };
-    forward_response(&st, resp, &alias, &req_id, &provider.name, started, stream).await
+    forward_response(&st, resp, &alias, Some(&alias), &req_id, &provider.name, started, stream).await
 }
 
-/// auto：按配置顺序链逐个尝试，429 / 5xx / 超时换下一个；被限流的模型进入临时冷却
+/// auto：按配置顺序链逐个尝试，本地预判与 429 / 5xx / 超时都会换下一个
 async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, cfg: &Config) -> ApiResult<Response> {
     let chain = cfg.auto_chain();
     let cooling = st.auto_cooldowns().await;
@@ -454,12 +505,21 @@ async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, c
 
     // 一次客户端请求只对应链路里的一个小球
     let req_id = st.begin_request("auto", "auto", "", stream).await;
-    let cooldown_secs = cfg.auto.cooldown_secs;
     let mut last_reason = String::new();
     let mut tried: Vec<String> = Vec::new();
 
     for (provider, origin, alias) in candidates {
         tried.push(alias.clone());
+        let rule = effective_limit(cfg, &alias);
+        let (exceeded, view) = st.limit_reserve(&alias, rule.as_ref()).await;
+        if exceeded {
+            // 本地预判到限流：视同 429，不请求上游，顺延并按窗口冷却
+            let reason = format!("本地限流预判（{}）", view.summary);
+            last_reason = format!("{}: {}", alias, reason);
+            let cd = view.reset_secs.max(1);
+            st.auto_attempt(&alias, 429, false, &reason, cd, true).await;
+            continue;
+        }
         st.bind_request(&req_id, &provider.name, "auto", &origin).await;
         st.set_phase(&req_id, Phase::Upstream).await;
         let mut b = body.clone();
@@ -467,12 +527,14 @@ async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, c
         match attempt(st, &provider, &b).await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                st.auto_attempt(&alias, status, true, "命中", cooldown_secs, false).await;
-                return forward_response(st, resp, "auto", &req_id, &provider.name, started, stream).await;
+                st.auto_attempt(&alias, status, true, "命中", cooldown_for(rule.as_ref()), false).await;
+                return forward_response(st, resp, "auto", Some(&alias), &req_id, &provider.name, started, stream).await;
             }
             Err(e) => {
                 last_reason = format!("{}: {}", alias, e.reason);
-                st.auto_attempt(&alias, e.status, false, &e.reason, cooldown_secs, e.retryable).await;
+                // 没预测到时的兜底：上游真 429/5xx 按该模型限流窗口冷却
+                let cd = if e.status == 429 { cooldown_for(rule.as_ref()) } else { FALLBACK_COOLDOWN_SECS };
+                st.auto_attempt(&alias, e.status, false, &e.reason, cd, e.retryable).await;
                 st.record(&provider.name, &alias, e.status, false, started.elapsed().as_millis() as u64, stream).await;
                 if e.retryable { continue; }
                 st.fail_request(&req_id).await;
@@ -485,46 +547,6 @@ async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, c
     Ok((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
         "error": { "message": format!("auto: 顺序链全部不可用（{}）；最后失败：{}", tried.join(" → "), last_reason) }
     }))).into_response())
-}
-
-// ---------------------------------------------------------------- Auto 管理接口
-
-#[derive(Debug, Deserialize)]
-pub struct AutoInput {
-    #[serde(default)] pub enabled: Option<bool>,
-    #[serde(default)] pub order: Option<Vec<String>>,
-}
-
-/// GET /api/auto —— 顺序链、全量别名、冷却倒计时、最近结果与命中计数
-pub async fn get_auto(State(st): State<AppState>) -> Response {
-    let cfg = st.config.read().await;
-    let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
-    let (hits, last, cooldown) = st.auto_view().await;
-    ok_json(json!({
-        "enabled": cfg.auto.enabled, "cooldown_secs": cfg.auto.cooldown_secs,
-        "order": cfg.auto_chain(), "all": all,
-        "hits": hits, "last": last, "cooldown": cooldown,
-    }))
-}
-
-/// PUT /api/auto —— 保存总开关与拖拽后的顺序链，即时写回 config.toml
-pub async fn put_auto(State(st): State<AppState>, Json(i): Json<AutoInput>) -> ApiResult<Response> {
-    let mut cfg = st.config.write().await;
-    if let Some(v) = i.enabled { cfg.auto.enabled = v; }
-    if let Some(o) = i.order {
-        let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
-        let order: Vec<String> = o.into_iter().map(|x| x.trim().to_string())
-            .filter(|x| all.contains(x)).collect();
-        cfg.auto.order = Some(order);
-    }
-    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(ok_json(json!({ "enabled": cfg.auto.enabled, "order": cfg.auto_chain() })))
-}
-
-/// POST /api/auto/reset —— 清空冷却
-pub async fn reset_auto(State(st): State<AppState>) -> Response {
-    st.auto_reset_cooldown().await;
-    ok_json(json!({ "ok": true }))
 }
 
 /// 转发 SSE，并把每个 data 事件里的 model 字段改回对外别名

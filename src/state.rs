@@ -1,5 +1,6 @@
 use crate::auth::AuthState;
-use crate::config::Config;
+use crate::config::{Config, LimitRule};
+use serde::Deserialize;
 use chrono::Local;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
@@ -153,6 +154,65 @@ pub struct AutoRuntime {
     pub last: HashMap<String, AutoLast>,
 }
 
+// ---------------------------------------------------------------- 限流计数（落盘）
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LimitEvent {
+    pub ts: i64,
+    /// requests 维度恒为 1；tokens 维度为响应的 total_tokens
+    pub cost: u64,
+    /// token 维度下等待响应回填
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LimitEntry { pub events: Vec<LimitEvent> }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LimitStore { pub entries: HashMap<String, LimitEntry> }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LimitView {
+    pub enabled: bool,
+    pub used: u64,
+    pub max: u64,
+    pub remaining: u64,
+    pub reset_secs: u64,
+    pub summary: String,
+}
+
+impl Default for LimitView {
+    fn default() -> Self {
+        Self { enabled:false, used:0, max:0, remaining:0, reset_secs:0, summary:"未配置".into() }
+    }
+}
+
+/// 未配置限流规则时，上游 429 的内置兜底冷却（非可配置项）
+pub const FALLBACK_COOLDOWN_SECS: u64 = 60;
+
+fn now_ts() -> i64 { chrono::Utc::now().timestamp() }
+
+/// 返回 (已用量, 窗口重置剩余秒数)
+fn window_used(events: &mut Vec<LimitEvent>, rule: &LimitRule) -> (u64, u64) {
+    let now = now_ts();
+    let w = rule.window_secs.max(1) as i64;
+    let reset = if rule.is_fixed() {
+        let start = (now / w) * w;
+        events.retain(|e| e.ts >= start);
+        (start + w - now).max(0) as u64
+    } else {
+        events.retain(|e| e.ts > now - w);
+        events.iter().map(|e| e.ts + w - now).filter(|&r| r > 0).min().unwrap_or(0).max(0) as u64
+    };
+    (events.iter().map(|e| e.cost).sum(), reset)
+}
+
+fn limit_path() -> std::path::PathBuf {
+    let cfg = Config::path();
+    cfg.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."))
+        .join("ai-hub-limits.json")
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<RwLock<Config>>,
@@ -160,6 +220,7 @@ pub struct AppState {
     pub metrics: Arc<Mutex<Metrics>>,
     pub active: Arc<Mutex<ActiveTracker>>,
     pub auto: Arc<Mutex<AutoRuntime>>,
+    pub limits: Arc<Mutex<LimitStore>>,
     pub client: reqwest::Client,
     pub started: Instant,
 }
@@ -172,6 +233,7 @@ impl AppState {
             metrics: Arc::new(Mutex::new(Metrics::default())),
             active: Arc::new(Mutex::new(ActiveTracker::default())),
             auto: Arc::new(Mutex::new(AutoRuntime::default())),
+            limits: Arc::new(Mutex::new(load_limit_store())),
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
@@ -364,4 +426,86 @@ impl AppState {
          a.cooldown.iter().filter(|(_, t)| **t > Instant::now())
           .map(|(k, until)| (k.clone(), until.duration_since(Instant::now()).as_secs() + 1)).collect())
     }
+
+    // ---------------------------------------------------------------- 限流
+
+    /// 查询某别名的窗口用量与剩余配额，顺带清理过期事件
+    pub async fn limit_status(&self, alias: &str, rule: Option<&LimitRule>) -> LimitView {
+        let rule = match rule { Some(r) if r.active() => r, _ => return LimitView::default() };
+        let mut store = self.limits.lock().await;
+        let entry = store.entries.entry(alias.to_string()).or_default();
+        let (used, reset) = window_used(&mut entry.events, rule);
+        let max = rule.max_requests;
+        save_limit_store(&*store);
+        LimitView {
+            enabled: true, used, max, remaining: max.saturating_sub(used), reset_secs: reset,
+            summary: rule.summary(),
+        }
+    }
+
+    /// 预判 + 占位：返回 (是否超限, 视图)。未超限时立即记一次事件并落盘
+    pub async fn limit_reserve(&self, alias: &str, rule: Option<&LimitRule>) -> (bool, LimitView) {
+        let rule = match rule { Some(r) if r.active() => r, _ => return (false, LimitView::default()) };
+        let mut store = self.limits.lock().await;
+        let entry = store.entries.entry(alias.to_string()).or_default();
+        let (used, reset) = window_used(&mut entry.events, rule);
+        let max = rule.max_requests;
+        let exceeded = used >= max;
+        if !exceeded {
+            entry.events.push(LimitEvent { ts: now_ts(), cost: if rule.by_tokens() { 0 } else { 1 }, settled: !rule.by_tokens() });
+            save_limit_store(&*store);
+        }
+        (exceeded, LimitView {
+            enabled: true, used: if exceeded { used } else { used + if rule.by_tokens() { 0 } else { 1 } },
+            max, remaining: max.saturating_sub(used).saturating_sub(if exceeded { 0 } else { if rule.by_tokens() { 0 } else { 1 } }),
+            reset_secs: reset, summary: rule.summary(),
+        })
+    }
+
+    /// token 维度：响应到达后回填最近一次未结算事件的用量
+    pub async fn limit_settle_tokens(&self, alias: &str, tokens: u64) {
+        let mut store = self.limits.lock().await;
+        let changed = match store.entries.get_mut(alias) {
+            Some(e) => match e.events.iter_mut().rev().find(|x| !x.settled) {
+                Some(ev) => { ev.cost = tokens; ev.settled = true; true }
+                None => false,
+            },
+            None => false,
+        };
+        if changed { save_limit_store(&*store); }
+    }
+
+    /// 批量查询所有别名的限流视图
+    pub async fn limit_view_all(&self, items: &[(String, Option<LimitRule>)]) -> HashMap<String, LimitView> {
+        let mut store = self.limits.lock().await;
+        let mut out = HashMap::new();
+        for (alias, rule) in items {
+            match rule {
+                Some(r) if r.active() => {
+                    let entry = store.entries.entry(alias.clone()).or_default();
+                    let (used, reset) = window_used(&mut entry.events, r);
+                    let max = r.max_requests;
+                    out.insert(alias.clone(), LimitView {
+                        enabled: true, used, max, remaining: max.saturating_sub(used),
+                        reset_secs: reset, summary: r.summary(),
+                    });
+                }
+                _ => { out.insert(alias.clone(), LimitView::default()); }
+            }
+        }
+        save_limit_store(&*store);
+        out
+    }
+}
+
+fn load_limit_store() -> LimitStore {
+    let path = limit_path();
+    if !path.exists() { return LimitStore::default(); }
+    std::fs::read_to_string(&path).ok()
+        .and_then(|t| serde_json::from_str::<LimitStore>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_limit_store(store: &LimitStore) {
+    if let Ok(text) = serde_json::to_string(store) { let _ = std::fs::write(limit_path(), text); }
 }

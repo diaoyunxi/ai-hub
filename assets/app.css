@@ -462,6 +462,23 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .auto-item__cool { color: var(--color-warning); }
 .auto-item__hits { color: var(--color-text-muted); }
 
+/* 限流规则编辑器 */
+.limit-editor { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-input-bg); }
+.limit-editor__row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.limit-editor__row .field { flex: 0 1 auto; }
+.limit-editor__row input[type="number"] { width: 92px; }
+.limit-editor__row select { width: 92px; padding: var(--space-2); border-radius: var(--radius-sm); background: var(--color-input-bg); border: 1px solid var(--color-border); font-size: 12px; }
+.limit-editor .field__help.is-error { color: var(--color-danger); }
+.model-opt { flex-direction: column; align-items: stretch; gap: 0; padding: 0; }
+.model-opt__main { display: flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-2); }
+.model-opt__main label { display: flex; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; cursor: pointer; }
+.model-opt__main label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.model-opt__limit { flex: 0 0 auto; }
+.model-opt__editor { padding: 0 var(--space-2) var(--space-2); }
+.model-opt__editor .limit-editor { background: var(--color-surface); }
+.auto-item__quota { color: var(--color-primary); }
+.auto-item__quota.is-full { color: var(--color-warning); }
+
 /* 强调色色相环选择器 */
 .color-picker { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-input-bg); }
 .color-picker__main { display: flex; align-items: center; gap: var(--space-4); }

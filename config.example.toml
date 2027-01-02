@@ -14,11 +14,11 @@ protect_v1 = true
 session_ttl_secs = 86400
 setup_completed = false
 
-# Auto 虚拟模型：请求 model: "auto" 时按 order 顺序转发，429 / 5xx / 超时换下一个
+# Auto 虚拟模型：请求 model: "auto" 时按 order 顺序转发
+# 本地限流预判命中、429 / 5xx / 超时都会换下一个，并按该模型的限流窗口冷却
 # 不写 order 则默认把所有已启用模型按配置顺序加入；管理台可拖拽排序与开关
 [auto]
 enabled = true
-cooldown_secs = 60
 # order = ["@qwen/qwen-plus", "@deepseek/deepseek-chat"]
 
 [[providers]]
@@ -32,6 +32,20 @@ protocol = "openai"
 color = "#7c6cff"
 timeout_secs = 120
 models = ["qwen/qwen3.5plus", "qwen-plus"]
+# 提供商级默认规则（可被模型级覆盖）
+[providers.limit]
+enabled = false
+window_secs = 60
+max_requests = 10
+window_kind = "sliding"   # sliding | fixed
+metric = "requests"       # requests | tokens
+# 单模型覆盖，key 为原模型名
+[providers.model_limits."qwen-plus"]
+enabled = true
+window_secs = 60
+max_requests = 5
+window_kind = "fixed"
+metric = "requests"
 
 [[providers]]
 id = "deepseek"

@@ -81,7 +81,12 @@ window.fetch = async function(url, opt){
     hits:{'@qwen/qwen/qwen3.5plus':128,'@deepseek/deepseek-chat':47},
     last:{'@qwen/qwen/qwen3.5plus':{ok:true,status:200,at:'10:32:11',reason:'命中'},
       '@deepseek/deepseek-chat':{ok:false,status:429,at:'10:31:58',reason:'上游限流 429'}},
-    cooldown:{'@deepseek/deepseek-chat':42}});
+    cooldown:{'@deepseek/deepseek-chat':42},
+    limits:{
+      '@qwen/qwen/qwen3.5plus':{enabled:true,used:3,max:20,remaining:17,reset_secs:38,summary:'60秒内 滑动窗口 最多 20 次'},
+      '@qwen/qwen-plus':{enabled:true,used:5,max:5,remaining:0,reset_secs:24,summary:'60秒内 固定窗口 最多 5 次'},
+      '@deepseek/deepseek-chat':{enabled:true,used:8,max:10,remaining:2,reset_secs:51,summary:'60秒内 滑动窗口 最多 10 次'},
+      '@deepseek/deepseek-reasoner':{enabled:false,used:0,max:0,remaining:0,reset_secs:0,summary:'未配置'}}});
   if (url.includes('/api/providers/fetch-models') || url.includes('/api/providers/') && url.endsWith('/models'))
     return j({data:['qwen/qwen3.5plus','qwen-plus','qwen-turbo','qwen-max','qwen-vl-plus','deepseek-chat','deepseek-reasoner','gpt-4o-mini'],count:8});
   if (url.includes('/api/providers')) return j({data:providers});

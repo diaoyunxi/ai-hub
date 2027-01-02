@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// 默认监听所有网卡，局域网/远程设备可直接访问 WebUI
@@ -109,6 +110,12 @@ pub struct Provider {
     pub color: String,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
+    /// 提供商级默认限流规则（可被模型级覆盖）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitRule>,
+    /// 模型级覆盖：key 为原模型名
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_limits: HashMap<String, LimitRule>,
 }
 
 impl Provider {
@@ -118,6 +125,10 @@ impl Provider {
     pub fn base(&self) -> &str { self.base_url.trim_end_matches('/') }
     /// 原模型名 -> 对外暴露名：@qwen/qwen/qwen3.5plus
     pub fn alias(&self, model: &str) -> String { format!("@{}/{}", self.name, model) }
+    /// 该模型实际生效的限流规则：模型级覆盖优先，否则用提供商级
+    pub fn limit_of(&self, model: &str) -> Option<&LimitRule> {
+        self.model_limits.get(model).or(self.limit.as_ref())
+    }
     /// 是否为合法前缀名
     pub fn valid_name(s: &str) -> bool {
         !s.is_empty()
@@ -127,21 +138,61 @@ impl Provider {
     }
 }
 
+/// 限流规则（可扩展体系，目前仅支持时间窗口类）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LimitRule {
+    /// 规则类型，预留扩展（token 配额 / 并发等）
+    pub kind: String,
+    pub enabled: bool,
+    /// 时间窗口长度（秒）
+    pub window_secs: u64,
+    /// 窗口内允许的最大量（按 metric 计）
+    pub max_requests: u64,
+    /// sliding = 滑动窗口；fixed = 固定整点对齐窗口
+    #[serde(default = "default_window_kind")]
+    pub window_kind: String,
+    /// requests = 按请求次数；tokens = 按响应 total_tokens
+    #[serde(default = "default_metric")]
+    pub metric: String,
+}
+
+fn default_window_kind() -> String { "sliding".into() }
+fn default_metric() -> String { "requests".into() }
+
+impl LimitRule {
+    pub fn is_time(&self) -> bool { self.kind.is_empty() || self.kind == "time" }
+    pub fn is_fixed(&self) -> bool { self.window_kind == "fixed" }
+    pub fn by_tokens(&self) -> bool { self.metric == "tokens" }
+    pub fn active(&self) -> bool { self.enabled && self.is_time() && self.valid() }
+    pub fn valid(&self) -> bool {
+        self.window_secs >= 1 && self.window_secs <= 86400
+            && self.max_requests >= 1 && self.max_requests <= 1_000_000
+    }
+    /// 一句话摘要，供 UI 展示
+    pub fn summary(&self) -> String {
+        if !self.active() { return "未启用".into(); }
+        format!("{}秒内 {} {}{}",
+            self.window_secs,
+            if self.is_fixed() { "固定窗口" } else { "滑动窗口" },
+            if self.by_tokens() { format!("最多 {} tokens", self.max_requests) } else { format!("最多 {} 次", self.max_requests) },
+            "")
+    }
+}
+
 /// Auto 模型：按顺序链逐个尝试，遇 429 / 5xx / 超时换下一个
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoConfig {
     /// 是否对外暴露虚拟模型 auto
     pub enabled: bool,
-    /// 被限流/故障模型的冷却秒数（配置入口后续加入，先用默认值）
-    pub cooldown_secs: u64,
     /// None = 未初始化，默认按聚合顺序加入全部模型；Some = 用户拖拽定序后的有序子集
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<Vec<String>>,
 }
 
 impl Default for AutoConfig {
-    fn default() -> Self { Self { enabled: true, cooldown_secs: 60, order: None } }
+    fn default() -> Self { Self { enabled: true, order: None } }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -168,18 +219,21 @@ impl Config {
                     base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
                     api_key: String::new(), models: vec!["qwen/qwen3.5plus".into(), "qwen-plus".into()],
                     enabled: false, protocol: "openai".into(), color: "#7c6cff".into(), timeout_secs: 120,
+                    limit: None, model_limits: HashMap::new(),
                 },
                 Provider {
                     id: "deepseek".into(), name: "deepseek".into(), display_name: "DeepSeek".into(),
                     base_url: "https://api.deepseek.com/v1".into(),
                     api_key: String::new(), models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
                     enabled: false, protocol: "openai".into(), color: "#4d8dff".into(), timeout_secs: 120,
+                    limit: None, model_limits: HashMap::new(),
                 },
                 Provider {
                     id: "openai".into(), name: "openai".into(), display_name: "OpenAI".into(),
                     base_url: "https://api.openai.com/v1".into(),
                     api_key: String::new(), models: vec!["gpt-4o".into(), "gpt-4o-mini".into()],
                     enabled: false, protocol: "openai".into(), color: "#38bfa0".into(), timeout_secs: 120,
+                    limit: None, model_limits: HashMap::new(),
                 },
             ],
         }
