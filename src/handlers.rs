@@ -1,4 +1,4 @@
-use crate::config::Provider;
+use crate::config::{Config, Provider};
 use crate::state::{AppState, Phase};
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -301,7 +301,7 @@ pub async fn active_requests(State(st): State<AppState>) -> Response {
 pub async fn list_models(State(st): State<AppState>) -> Response {
     let cfg = st.config.read().await;
     let created = chrono::Utc::now().timestamp();
-    let data: Vec<Value> = cfg.aliases().into_iter().map(|(alias, p)| {
+    let mut data: Vec<Value> = cfg.aliases().into_iter().map(|(alias, p)| {
         let origin = alias.strip_prefix('@').and_then(|s| s.split_once('/')).map(|x| x.1).unwrap_or("");
         json!({
             "id": alias,
@@ -312,7 +312,86 @@ pub async fn list_models(State(st): State<AppState>) -> Response {
             "origin_model": origin
         })
     }).collect();
+    if cfg.auto.enabled && !cfg.auto_chain().is_empty() {
+        data.push(json!({
+            "id": "auto", "object": "model", "created": created,
+            "owned_by": "ai-hub", "provider": "Auto 顺序链",
+            "origin_model": cfg.auto_chain().join(" → ")
+        }));
+    }
     ok_json(json!({ "object": "list", "data": data }))
+}
+
+/// 一次上游尝试的结果分类
+struct AttemptErr {
+    status: u16,
+    reason: String,
+    retryable: bool,
+    bytes: Vec<u8>,
+}
+
+/// 向单个提供商发一次 chat/completions；可重试错误（429 / 5xx / 超时 / 网络）带 retryable 标记
+async fn attempt(st: &AppState, provider: &Provider, body: &Value) -> Result<reqwest::Response, AttemptErr> {
+    let url = format!("{}/chat/completions", provider.base());
+    let send = st.client.post(&url)
+        .bearer_auth(&provider.api_key)
+        .timeout(Duration::from_secs(provider.timeout_secs))
+        .json(body)
+        .send().await;
+    let resp = match send {
+        Ok(r) => r,
+        Err(e) => return Err(AttemptErr {
+            status: 502, reason: format!("上游请求失败: {}", e), retryable: true, bytes: Vec::new(),
+        }),
+    };
+    let status = resp.status().as_u16();
+    if resp.status().is_success() { return Ok(resp); }
+    let bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+    let retryable = status == 429 || status >= 500;
+    let reason = if status == 429 { "上游限流 429".into() }
+        else if status >= 500 { format!("上游故障 HTTP {}", status) }
+        else { format!("上游返回 HTTP {}", status) };
+    Err(AttemptErr { status, reason, retryable, bytes })
+}
+
+/// 把一次成功的上游响应转成对外响应（含 SSE 改写、阶段推进与统计）
+async fn forward_response(
+    st: &AppState, resp: reqwest::Response, out_model: &str, req_id: &str,
+    provider_name: &str, started: Instant, stream: bool,
+) -> ApiResult<Response> {
+    let status = resp.status();
+    let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    st.set_phase(req_id, Phase::Response).await;
+
+    if stream && status.is_success() {
+        let body_stream = patched_stream(resp.bytes_stream(), out_model.to_string(), st.clone(), req_id.to_string());
+        st.record(provider_name, out_model, status.as_u16(), true, started.elapsed().as_millis() as u64, true).await;
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CONNECTION, "keep-alive")
+            .body(Body::from_stream(body_stream))
+            .unwrap());
+    }
+
+    let bytes = resp.bytes().await.map_err(|e| {
+        let st2 = st.clone(); let rid = req_id.to_string();
+        tokio::spawn(async move { st2.fail_request(&rid).await; });
+        upstream_err(format!("读取上游响应失败: {}", e))
+    })?;
+    let mut v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({
+        "error": { "message": "上游返回非 JSON 内容", "raw": String::from_utf8_lossy(&bytes).chars().take(500).collect::<String>() }
+    }));
+    if v.is_object() { v["model"] = json!(out_model); }
+    st.set_phase(req_id, Phase::Writeback).await;
+    st.record(provider_name, out_model, status.as_u16(), status.is_success(), started.elapsed().as_millis() as u64, stream).await;
+    if status.is_success() { st.finish_request(req_id).await; } else { st.fail_request(req_id).await; }
+    Ok((code, Json(v)).into_response())
+}
+
+fn error_body(bytes: &[u8], fallback: &str) -> Value {
+    serde_json::from_slice::<Value>(bytes).unwrap_or_else(|_| json!({ "error": { "message": fallback } }))
 }
 
 /// POST /v1/chat/completions —— 解析 @provider/ 前缀并转发（支持 SSE 流式）
@@ -322,6 +401,10 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let started = Instant::now();
     let cfg = st.config.read().await.clone();
+
+    if model == "auto" && cfg.auto.enabled {
+        return auto_chat(&st, body, stream, started, &cfg).await;
+    }
 
     let (provider, origin) = match cfg.resolve(&model) {
         Some((p, m)) => (p.clone(), m),
@@ -337,57 +420,111 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
     let alias = provider.alias(&origin);
     let req_id = st.begin_request(&provider.name, &alias, &origin, stream).await;
     body["model"] = json!(origin);
-    let url = format!("{}/chat/completions", provider.base());
     st.set_phase(&req_id, Phase::Upstream).await;
 
-    let resp = st.client.post(&url)
-        .bearer_auth(&provider.api_key)
-        .timeout(Duration::from_secs(provider.timeout_secs))
-        .json(&body)
-        .send().await
-        .map_err(|e| {
-            let msg = format!("上游请求失败: {}", e);
-            let st2 = st.clone();
-            let pn = provider.name.clone();
-            let al = alias.clone();
-            let rid = req_id.clone();
-            tokio::spawn(async move {
-                st2.fail_request(&rid).await;
-                st2.record(&pn, &al, 502, false, started.elapsed().as_millis() as u64, stream).await;
-            });
-            upstream_err(msg)
-        })?;
+    let resp = match attempt(&st, &provider, &body).await {
+        Ok(r) => r,
+        Err(e) => {
+            st.fail_request(&req_id).await;
+            st.record(&provider.name, &alias, e.status, false, started.elapsed().as_millis() as u64, stream).await;
+            let code = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return Ok((code, Json(error_body(&e.bytes, &e.reason))).into_response());
+        }
+    };
+    forward_response(&st, resp, &alias, &req_id, &provider.name, started, stream).await
+}
 
-    let status = resp.status();
-    let ok = status.is_success();
-    let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    st.set_phase(&req_id, Phase::Response).await;
-
-    if stream && ok {
-        let body_stream = patched_stream(resp.bytes_stream(), alias.clone(), st.clone(), req_id.clone());
-        st.record(&provider.name, &alias, status.as_u16(), true, started.elapsed().as_millis() as u64, true).await;
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/event-stream")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .header(header::CONNECTION, "keep-alive")
-            .body(Body::from_stream(body_stream))
-            .unwrap());
+/// auto：按配置顺序链逐个尝试，429 / 5xx / 超时换下一个；被限流的模型进入临时冷却
+async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, cfg: &Config) -> ApiResult<Response> {
+    let chain = cfg.auto_chain();
+    let cooling = st.auto_cooldowns().await;
+    let candidates: Vec<(Provider, String, String)> = chain.iter()
+        .filter(|a| !cooling.contains_key(*a))
+        .filter_map(|a| cfg.resolve(a).map(|(p, m)| (p.clone(), m, a.clone())))
+        .collect();
+    if candidates.is_empty() {
+        let msg = if cooling.is_empty() {
+            "auto: 顺序链为空，请先在「提供商与模型 → Auto 模型」加入模型".to_string()
+        } else {
+            format!("auto: 顺序链中 {} 个模型均在冷却中", cooling.len())
+        };
+        st.record("-", "auto", 503, false, started.elapsed().as_millis() as u64, stream).await;
+        return Ok((StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "message": msg } }))).into_response());
     }
 
-    let bytes = resp.bytes().await.map_err(|e| {
-        let st2 = st.clone(); let rid = req_id.clone();
-        tokio::spawn(async move { st2.fail_request(&rid).await; });
-        upstream_err(format!("读取上游响应失败: {}", e))
-    })?;
-    let mut v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({
-        "error": { "message": "上游返回非 JSON 内容", "raw": String::from_utf8_lossy(&bytes).chars().take(500).collect::<String>() }
-    }));
-    if v.is_object() { v["model"] = json!(alias); }
-    st.set_phase(&req_id, Phase::Writeback).await;
-    st.record(&provider.name, &alias, status.as_u16(), ok, started.elapsed().as_millis() as u64, stream).await;
-    if ok { st.finish_request(&req_id).await; } else { st.fail_request(&req_id).await; }
-    Ok((code, Json(v)).into_response())
+    // 一次客户端请求只对应链路里的一个小球
+    let req_id = st.begin_request("auto", "auto", "", stream).await;
+    let cooldown_secs = cfg.auto.cooldown_secs;
+    let mut last_reason = String::new();
+    let mut tried: Vec<String> = Vec::new();
+
+    for (provider, origin, alias) in candidates {
+        tried.push(alias.clone());
+        st.bind_request(&req_id, &provider.name, "auto", &origin).await;
+        st.set_phase(&req_id, Phase::Upstream).await;
+        let mut b = body.clone();
+        b["model"] = json!(origin);
+        match attempt(st, &provider, &b).await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                st.auto_attempt(&alias, status, true, "命中", cooldown_secs, false).await;
+                return forward_response(st, resp, "auto", &req_id, &provider.name, started, stream).await;
+            }
+            Err(e) => {
+                last_reason = format!("{}: {}", alias, e.reason);
+                st.auto_attempt(&alias, e.status, false, &e.reason, cooldown_secs, e.retryable).await;
+                st.record(&provider.name, &alias, e.status, false, started.elapsed().as_millis() as u64, stream).await;
+                if e.retryable { continue; }
+                st.fail_request(&req_id).await;
+                let code = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY);
+                return Ok((code, Json(error_body(&e.bytes, &e.reason))).into_response());
+            }
+        }
+    }
+    st.fail_request(&req_id).await;
+    Ok((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+        "error": { "message": format!("auto: 顺序链全部不可用（{}）；最后失败：{}", tried.join(" → "), last_reason) }
+    }))).into_response())
+}
+
+// ---------------------------------------------------------------- Auto 管理接口
+
+#[derive(Debug, Deserialize)]
+pub struct AutoInput {
+    #[serde(default)] pub enabled: Option<bool>,
+    #[serde(default)] pub order: Option<Vec<String>>,
+}
+
+/// GET /api/auto —— 顺序链、全量别名、冷却倒计时、最近结果与命中计数
+pub async fn get_auto(State(st): State<AppState>) -> Response {
+    let cfg = st.config.read().await;
+    let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
+    let (hits, last, cooldown) = st.auto_view().await;
+    ok_json(json!({
+        "enabled": cfg.auto.enabled, "cooldown_secs": cfg.auto.cooldown_secs,
+        "order": cfg.auto_chain(), "all": all,
+        "hits": hits, "last": last, "cooldown": cooldown,
+    }))
+}
+
+/// PUT /api/auto —— 保存总开关与拖拽后的顺序链，即时写回 config.toml
+pub async fn put_auto(State(st): State<AppState>, Json(i): Json<AutoInput>) -> ApiResult<Response> {
+    let mut cfg = st.config.write().await;
+    if let Some(v) = i.enabled { cfg.auto.enabled = v; }
+    if let Some(o) = i.order {
+        let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
+        let order: Vec<String> = o.into_iter().map(|x| x.trim().to_string())
+            .filter(|x| all.contains(x)).collect();
+        cfg.auto.order = Some(order);
+    }
+    cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(ok_json(json!({ "enabled": cfg.auto.enabled, "order": cfg.auto_chain() })))
+}
+
+/// POST /api/auto/reset —— 清空冷却
+pub async fn reset_auto(State(st): State<AppState>) -> Response {
+    st.auto_reset_cooldown().await;
+    ok_json(json!({ "ok": true }))
 }
 
 /// 转发 SSE，并把每个 data 事件里的 model 字段改回对外别名

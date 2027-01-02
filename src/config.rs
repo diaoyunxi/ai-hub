@@ -127,12 +127,31 @@ impl Provider {
     }
 }
 
+/// Auto 模型：按顺序链逐个尝试，遇 429 / 5xx / 超时换下一个
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoConfig {
+    /// 是否对外暴露虚拟模型 auto
+    pub enabled: bool,
+    /// 被限流/故障模型的冷却秒数（配置入口后续加入，先用默认值）
+    pub cooldown_secs: u64,
+    /// None = 未初始化，默认按聚合顺序加入全部模型；Some = 用户拖拽定序后的有序子集
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+}
+
+impl Default for AutoConfig {
+    fn default() -> Self { Self { enabled: true, cooldown_secs: 60, order: None } }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
     pub server: ServerConfig,
     #[serde(default)]
     pub auth: AuthConfig,
+    #[serde(default)]
+    pub auto: AutoConfig,
     pub providers: Vec<Provider>,
 }
 
@@ -142,6 +161,7 @@ impl Config {
         Self {
             server: ServerConfig::default(),
             auth: AuthConfig::default(),
+            auto: AutoConfig::default(),
             providers: vec![
                 Provider {
                     id: "qwen".into(), name: "qwen".into(), display_name: "通义千问".into(),
@@ -236,5 +256,14 @@ impl Config {
         self.providers.iter().filter(|p| p.enabled).flat_map(|p| {
             p.models.iter().map(move |m| (p.alias(m), p))
         }).collect()
+    }
+
+    /// Auto 顺序链：过滤掉已删除/停用的别名，保持用户设定顺序
+    pub fn auto_chain(&self) -> Vec<String> {
+        let all: Vec<String> = self.aliases().into_iter().map(|(a, _)| a).collect();
+        match &self.auto.order {
+            None => all,
+            Some(order) => order.iter().filter(|a| all.contains(a)).cloned().collect(),
+        }
     }
 }

@@ -14,6 +14,13 @@ protect_v1 = true
 session_ttl_secs = 86400
 setup_completed = false
 
+# Auto 虚拟模型：请求 model: "auto" 时按 order 顺序转发，429 / 5xx / 超时换下一个
+# 不写 order 则默认把所有已启用模型按配置顺序加入；管理台可拖拽排序与开关
+[auto]
+enabled = true
+cooldown_secs = 60
+# order = ["@qwen/qwen-plus", "@deepseek/deepseek-chat"]
+
 [[providers]]
 id = "qwen"
 name = "qwen"

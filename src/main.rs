@@ -62,6 +62,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/status", get(auth::status))
         // 管理 API
         .route("/api/health", get(handlers::health))
+        .route("/api/auto", get(handlers::get_auto).put(handlers::put_auto))
+        .route("/api/auto/reset", post(handlers::reset_auto))
         .route("/api/providers", get(handlers::list_providers).post(handlers::create_provider))
         .route("/api/providers/bulk", post(handlers::bulk_providers))
         .route("/api/providers/reorder", post(handlers::reorder_providers))

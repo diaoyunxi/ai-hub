@@ -122,6 +122,79 @@
     renderCharts();
   };
 
+  /* ---------------- Auto 模型：顺序链 / 冷却 / 命中统计 ---------------- */
+  let autoState = { enabled:true, cooldown_secs:60, order:[], all:[], hits:{}, last:{}, cooldown:{} };
+  let autoTimer = 0;
+
+  async function loadAuto() {
+    try { const d = await api('/api/auto'); if (d && Array.isArray(d.all)) autoState = d; }
+    catch (e) { /* 服务未连接时保留已有数据 */ }
+    renderAuto();
+  }
+  function autoStatus(alias) {
+    const c = autoState.cooldown[alias], l = autoState.last[alias];
+    if (c) return `<span class="auto-item__cool">冷却 ${c}s</span>`;
+    if (!l) return '<span class="auto-item__idle">未尝试</span>';
+    return `<span class="auto-item__last ${l.ok ? 'is-ok' : 'is-err'}">${l.ok ? '命中' : esc(l.reason || ('HTTP ' + l.status))} · ${esc(l.at || '')}</span>`;
+  }
+  function renderAuto() {
+    const chain = $('#autoChain'), pool = $('#autoPool');
+    if (!chain || !pool) return;
+    const st = autoState;
+    $('#autoEnabled').checked = !!st.enabled;
+    $('#autoChainCount').textContent = `${st.order.length} 个模型`;
+    chain.innerHTML = st.order.map((a, i) => `
+      <div class="auto-item" draggable="true" data-alias="${esc(a)}">
+        <span class="auto-item__handle" title="拖拽排序">⋮⋮</span>
+        <span class="auto-item__idx">${i + 1}</span>
+        <div class="auto-item__main"><code>${esc(a)}</code>
+          <div class="auto-item__meta">${autoStatus(a)}<span class="auto-item__hits">命中 ${st.hits[a] || 0}</span></div></div>
+        <button class="btn btn--ghost btn--xs" data-auto-remove="${esc(a)}" title="移出顺序链">移出</button>
+      </div>`).join('');
+    const rest = st.all.filter(a => !st.order.includes(a));
+    pool.innerHTML = rest.map(a => `
+      <div class="auto-item auto-item--pool" data-alias="${esc(a)}">
+        <div class="auto-item__main"><code>${esc(a)}</code><div class="auto-item__meta">${autoStatus(a)}</div></div>
+        <button class="btn btn--secondary btn--xs" data-auto-add="${esc(a)}">加入</button>
+      </div>`).join('');
+    $('#autoChainEmpty').hidden = st.order.length > 0;
+    $('#autoPoolEmpty').hidden = rest.length > 0;
+
+    $$('[data-auto-remove]', chain).forEach(b => b.onclick = () => saveAutoOrder(st.order.filter(x => x !== b.dataset.autoRemove)));
+    $$('[data-auto-add]', pool).forEach(b => b.onclick = () => saveAutoOrder([...st.order, b.dataset.autoAdd]));
+    $$('.auto-item[draggable]', chain).forEach(el => {
+      el.addEventListener('dragstart', (e) => { el.classList.add('is-dragging'); e.dataTransfer.setData('text/plain', el.dataset.alias); e.dataTransfer.effectAllowed = 'move'; });
+      el.addEventListener('dragend', () => { el.classList.remove('is-dragging'); $$('.drag-over').forEach(x => x.classList.remove('drag-over')); });
+      el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drag-over'); });
+      el.addEventListener('dragleave', () => el.classList.remove('drag-over'));
+      el.addEventListener('drop', (e) => {
+        e.preventDefault(); el.classList.remove('drag-over');
+        const from = e.dataTransfer.getData('text/plain'), to = el.dataset.alias;
+        if (!from || from === to) return;
+        const arr = st.order.slice(), a = arr.indexOf(from), b = arr.indexOf(to);
+        if (a < 0 || b < 0) return;
+        const [m] = arr.splice(a, 1); arr.splice(b, 0, m);
+        saveAutoOrder(arr);
+      });
+    });
+  }
+  async function saveAutoOrder(order) {
+    autoState.order = order; renderAuto();
+    const res = await put('/api/auto', { order });
+    if (res === null) { offlineHint(); return; }
+    toast('顺序链已保存'); autoState.order = res.order || order; renderAuto();
+  }
+  $('#autoEnabled').onchange = async (e) => {
+    const res = await put('/api/auto', { enabled: e.target.checked });
+    if (res === null) { e.target.checked = autoState.enabled; offlineHint(); return; }
+    autoState.enabled = res.enabled; toast(`auto 已${res.enabled ? '启用' : '停用'}`);
+  };
+  $('#autoResetBtn').onclick = async () => {
+    const res = await post('/api/auto/reset');
+    if (res === null) { offlineHint(); return; }
+    autoState.cooldown = {}; renderAuto(); toast('冷却已重置');
+  };
+
   /* ---------------- 导航 / 侧栏 / Tab ---------------- */
   const sidebar = $('#sidebar');
   const crumbs = { overview:'总览', providers:'提供商与模型', docs:'接口文档' };
@@ -134,6 +207,8 @@
     $$('.subnav__item').forEach(b => { const on = b.dataset.sub === sub; b.classList.toggle('is-active', on); b.setAttribute('aria-selected', String(on)); });
     $$('.sub-panel').forEach(p => p.classList.toggle('is-active', p.id === `sub-${sub}`));
     if (sub === 'add') renderCatalog();
+    clearInterval(autoTimer);
+    if (sub === 'auto') { loadAuto(); autoTimer = setInterval(loadAuto, 3000); }
   }
   $$('.subnav__item').forEach(b => b.onclick = () => switchSub(b.dataset.sub));
   $('#customProviderBtn').onclick = () => openProviderForm();

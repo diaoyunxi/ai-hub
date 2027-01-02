@@ -188,6 +188,7 @@
         <div class="subnav glass" role="tablist" aria-label="提供商子导航">
           <button class="subnav__item is-active" data-sub="added" role="tab" aria-selected="true">已添加</button>
           <button class="subnav__item" data-sub="add" role="tab" aria-selected="false">添加</button>
+          <button class="subnav__item" data-sub="auto" role="tab" aria-selected="false">Auto 模型</button>
         </div>
         <div class="sub-panel is-active" id="sub-added" role="tabpanel">
         <div class="card glass filter-card">
@@ -262,6 +263,32 @@
           <div class="add-grid" id="providerCatalog"></div>
           <p class="card__sub add-disclaimer">Base URL 与密钥入口依据各平台官方文档整理，可能随时间调整；实际地址与可用模型请以对应官方控制台为准。</p>
         </div>
+
+        <div class="sub-panel" id="sub-auto" role="tabpanel">
+          <div class="card card--gradient glass auto-hero">
+            <div><h2>Auto 模型</h2><p>请求 <code>model: "auto"</code> 时按下面的顺序链依次转发；上游返回 429、5xx 或超时就换下一个，并让该模型临时冷却。</p></div>
+            <div class="auto-hero__ctl">
+              <label class="switch"><input id="autoEnabled" type="checkbox" /><span class="switch__track"></span><span>启用 auto</span></label>
+              <button class="btn btn--secondary btn--sm" id="autoResetBtn">重置冷却</button>
+            </div>
+          </div>
+          <div class="auto-cols">
+            <div class="card glass auto-col">
+              <div class="card__head"><div><h3>顺序链</h3><p class="card__sub">拖拽排序 · 开关决定是否加入 · 默认冷却 60 秒</p></div>
+                <span class="hint-badge" id="autoChainCount">0 个模型</span></div>
+              <div class="auto-list" id="autoChain"></div>
+              <div class="empty-state empty-state--sm" id="autoChainEmpty" hidden>
+                <div class="empty-state__ico">◌</div><p>顺序链为空</p><small>从右侧「可用模型」加入，或先启用提供商</small></div>
+            </div>
+            <div class="card card--border glass auto-col">
+              <div class="card__head"><div><h3>可用模型</h3><p class="card__sub">所有已添加并启用的模型别名</p></div></div>
+              <div class="auto-list auto-list--pool" id="autoPool"></div>
+              <div class="empty-state empty-state--sm" id="autoPoolEmpty" hidden>
+                <div class="empty-state__ico">⌕</div><p>暂无可用模型</p><small>先到「添加」页接入提供商并勾选模型</small></div>
+            </div>
+          </div>
+          <p class="card__sub add-disclaimer">冷却时长配置后续加入，当前使用默认 60 秒；冷却期内后续请求直接从链里下一个开始。命中计数与最近一次结果仅保存在本次进程内存中。</p>
+        </div>
       </section>
 
       <!-- ======================= Tab 3：接口文档 ======================= -->
@@ -299,7 +326,8 @@
               <li><b>protect_v1 = true</b> 时远程调用需 Bearer token；公网建议置于 HTTPS 反代之后</li>
               <li>模型在管理台填好 Base URL 与 API Key 后由服务端代拉上游 <b>/models</b>，勾选加入，允许 0 个模型保存</li>
               <li>强调色用色相环与预设点选择，色相 / 饱和度 / 亮度滑块常驻联动；旧配置自定义色会收进预设点</li>
-              <li>「提供商与模型」页内分「已添加 / 添加」；添加页列出常用提供商与官方 API Key 入口，点卡片打开预填 Base URL 的弹窗</li>
+              <li>「提供商与模型」页内分「已添加 / 添加 / Auto 模型」；添加页列出常用提供商与官方 API Key 入口，点卡片打开预填 Base URL 的弹窗</li>
+              <li>Auto 顺序链：<code>model: "auto"</code> 按页内拖拽顺序逐个转发，429 / 5xx / 超时换下一个并临时冷却（默认 60 秒）</li>
             </ul>
           </div>
         </div>
@@ -325,7 +353,9 @@ curl /v1/chat/completions \\
           <div class="card__head"><div><h3>接口一览</h3><p class="card__sub">统一入口与管理 API</p></div></div>
           <div class="docs-api">
             <div class="docs-api__row"><code>GET /v1/models</code><span>聚合模型列表（别名）</span></div>
-            <div class="docs-api__row"><code>POST /v1/chat/completions</code><span>对话转发，支持 SSE 流式与别名改写</span></div>
+            <div class="docs-api__row"><code>POST /v1/chat/completions</code><span>对话转发，支持 SSE 流式与别名改写；<code>auto</code> 走顺序链</span></div>
+            <div class="docs-api__row"><code>GET/PUT /api/auto</code><span>Auto 顺序链、启用开关、冷却 / 命中统计 / 保存</span></div>
+            <div class="docs-api__row"><code>POST /api/auto/reset</code><span>清空所有模型的冷却</span></div>
             <div class="docs-api__row"><code>POST /api/setup | /api/login | /api/logout</code><span>首次设置 / 登录 / 退出</span></div>
             <div class="docs-api__row"><code>GET /api/auth/status</code><span>认证状态</span></div>
             <div class="docs-api__row"><code>GET/POST /api/providers</code><span>提供商列表 / 新增</span></div>

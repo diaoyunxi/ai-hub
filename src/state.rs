@@ -135,12 +135,31 @@ fn top_items(m: &HashMap<String, u64>, limit: usize) -> Vec<CountItem> {
     v
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoLast {
+    pub ok: bool,
+    pub status: u16,
+    pub at: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Default)]
+pub struct AutoRuntime {
+    /// 别名 -> 冷却到期时刻
+    pub cooldown: HashMap<String, Instant>,
+    /// 别名 -> 被 auto 成功选中的累计次数
+    pub hits: HashMap<String, u64>,
+    /// 别名 -> 最近一次尝试结果
+    pub last: HashMap<String, AutoLast>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<RwLock<Config>>,
     pub auth: AuthState,
     pub metrics: Arc<Mutex<Metrics>>,
     pub active: Arc<Mutex<ActiveTracker>>,
+    pub auto: Arc<Mutex<AutoRuntime>>,
     pub client: reqwest::Client,
     pub started: Instant,
 }
@@ -152,6 +171,7 @@ impl AppState {
             auth: AuthState::new(),
             metrics: Arc::new(Mutex::new(Metrics::default())),
             active: Arc::new(Mutex::new(ActiveTracker::default())),
+            auto: Arc::new(Mutex::new(AutoRuntime::default())),
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
@@ -302,5 +322,46 @@ impl AppState {
             failed: r.failed, done: r.done,
         }).collect();
         (views, t.avg_ms)
+    }
+
+    // ---------------------------------------------------------------- Auto 运行时
+
+    /// 把活动请求绑定到实际命中的提供商 / 模型（auto 首次尝试时占位为 auto）
+    pub async fn bind_request(&self, id: &str, provider: &str, model: &str, origin: &str) {
+        let mut t = self.active.lock().await;
+        if let Some(r) = t.requests.get_mut(id) {
+            r.provider = provider.into(); r.model = model.into(); r.origin_model = origin.into();
+        }
+    }
+
+    /// 当前仍在冷却的别名（顺带清理过期项）
+    pub async fn auto_cooldowns(&self) -> HashMap<String, u64> {
+        let mut a = self.auto.lock().await;
+        a.cooldown.retain(|_, until| *until > Instant::now());
+        a.cooldown.iter().map(|(k, until)| (k.clone(), until.duration_since(Instant::now()).as_secs() + 1)).collect()
+    }
+
+    /// 记录一次尝试结果；retryable=true 时进入冷却
+    pub async fn auto_attempt(&self, alias: &str, status: u16, ok: bool, reason: &str, cooldown_secs: u64, retryable: bool) {
+        let mut a = self.auto.lock().await;
+        a.last.insert(alias.into(), AutoLast {
+            ok, status, at: Local::now().format("%H:%M:%S").to_string(), reason: reason.into(),
+        });
+        if ok { *a.hits.entry(alias.into()).or_default() += 1; a.cooldown.remove(alias); }
+        else if retryable {
+            a.cooldown.insert(alias.into(), Instant::now() + Duration::from_secs(cooldown_secs));
+        }
+    }
+
+    /// 清空全部冷却
+    pub async fn auto_reset_cooldown(&self) {
+        self.auto.lock().await.cooldown.clear();
+    }
+
+    pub async fn auto_view(&self) -> (HashMap<String, u64>, HashMap<String, AutoLast>, HashMap<String, u64>) {
+        let a = self.auto.lock().await;
+        (a.hits.clone(), a.last.clone(),
+         a.cooldown.iter().filter(|(_, t)| **t > Instant::now())
+          .map(|(k, until)| (k.clone(), until.duration_since(Instant::now()).as_secs() + 1)).collect())
     }
 }

@@ -39,6 +39,8 @@ setTimeout(()=>document.getElementById('fetchModelsBtn')?.click(),1900);
 setTimeout(()=>document.querySelectorAll('#modelList input[data-model]').forEach((el,i)=>{if(i<3)el.click()}),2400)"""
 # 接口文档独立页面
 DOCS = """setTimeout(()=>document.querySelector('.tab[data-tab="docs"]').click(),600)"""
+AUTO = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600);
+setTimeout(()=>document.querySelector('.subnav__item[data-sub="auto"]').click(),900)"""
 # 常用提供商添加页
 ADD = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600);
 setTimeout(()=>document.querySelector('.subnav__item[data-sub="add"]').click(),900)"""
@@ -71,6 +73,15 @@ window.fetch = async function(url, opt){
      models:['deepseek-chat','deepseek-reasoner'],enabled:true,color:'#4d8dff',timeout_secs:120,aliases:[],key_hint:'',model_count:2}
   ];
   if (url.includes('/api/auth/status')) return j({auth_enabled:false,setup_required:false});
+  if (url.includes('/api/auto/reset')) return j({ok:true});
+  if (url.includes('/api/auto')) return j({
+    enabled:true, cooldown_secs:60,
+    order:['@qwen/qwen/qwen3.5plus','@deepseek/deepseek-chat','@qwen/qwen-plus'],
+    all:['@qwen/qwen/qwen3.5plus','@qwen/qwen-plus','@deepseek/deepseek-chat','@deepseek/deepseek-reasoner'],
+    hits:{'@qwen/qwen/qwen3.5plus':128,'@deepseek/deepseek-chat':47},
+    last:{'@qwen/qwen/qwen3.5plus':{ok:true,status:200,at:'10:32:11',reason:'命中'},
+      '@deepseek/deepseek-chat':{ok:false,status:429,at:'10:31:58',reason:'上游限流 429'}},
+    cooldown:{'@deepseek/deepseek-chat':42}});
   if (url.includes('/api/providers/fetch-models') || url.includes('/api/providers/') && url.endsWith('/models'))
     return j({data:['qwen/qwen3.5plus','qwen-plus','qwen-turbo','qwen-max','qwen-vl-plus','deepseek-chat','deepseek-reasoner','gpt-4o-mini'],count:8});
   if (url.includes('/api/providers')) return j({data:providers});
@@ -108,6 +119,7 @@ SHOTS = [
     ("provider-form",   "index.html", FORM,          (1440, 1400), 3500),
     ("docs",            "index.html", DOCS,          (1440, 1400), 3500),
     ("providers-add",   "index.html", ADD,           (1440, 1400), 3500),
+    ("auto",            "index.html", AUTO,          (1440, 1200), 3500),
     ("provider-prefill","index.html", PREFILL,       (1440, 1400), 4000),
     ("docs-dark",       "index.html", DOCS + ";" + DARK, (1440, 1400), 3500),
     ("overview-mobile", "index.html", None,          (390, 844),  3000),
