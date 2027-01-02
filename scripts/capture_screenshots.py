@@ -28,13 +28,26 @@ s.textContent='*,*::before,*::after{transition:none!important;animation:none!imp
 document.head.appendChild(s)},700)"""
 TAB = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600)"""
 # 虚拟时间下 CSS 淡入动画不推进，截图前关掉弹窗动画让其直接呈现最终态
+# 弹窗表单：切到提供商页 → 添加子页 → 自定义提供商 → 拉模型勾选
 FORM = """setTimeout(()=>{const s=document.createElement('style');
 s.textContent='.modal-overlay,.modal-overlay *{animation:none!important;transition:none!important}.modal{max-height:96vh!important}';
 document.head.appendChild(s)},100);
-setTimeout(()=>document.getElementById('quickAddBtn').click(),600);
-setTimeout(()=>document.getElementById('fetchModelsBtn')?.click(),1400);
-setTimeout(()=>document.querySelectorAll('#modelList input[data-model]').forEach((el,i)=>{if(i<3)el.click()}),1900)"""
+setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600);
+setTimeout(()=>document.querySelector('.subnav__item[data-sub="add"]').click(),900);
+setTimeout(()=>document.getElementById('customProviderBtn').click(),1200);
+setTimeout(()=>document.getElementById('fetchModelsBtn')?.click(),1900);
+setTimeout(()=>document.querySelectorAll('#modelList input[data-model]').forEach((el,i)=>{if(i<3)el.click()}),2400)"""
+# 接口文档独立页面
 DOCS = """setTimeout(()=>document.querySelector('.tab[data-tab="docs"]').click(),600)"""
+# 常用提供商添加页
+ADD = """setTimeout(()=>document.querySelector('.tab[data-tab="providers"]').click(),600);
+setTimeout(()=>document.querySelector('.subnav__item[data-sub="add"]').click(),900)"""
+# 常用提供商卡片点开的预填弹窗
+PREFILL = ADD + """;
+setTimeout(()=>{const s=document.createElement('style');
+s.textContent='.modal-overlay,.modal-overlay *{animation:none!important;transition:none!important}.modal{max-height:96vh!important}';
+document.head.appendChild(s)},100);
+setTimeout(()=>document.querySelector('[data-catalog-add="deepseek"]').click(),1300)"""
 DEMO = """setTimeout(()=>document.getElementById('topoModeDemo').click(),500)"""
 
 # 注入到 <head>：rAF 垫片必须在 app.js 之前生效
@@ -94,6 +107,8 @@ SHOTS = [
     ("providers-dark",  "index.html", TAB + ";" + DARK, (1440, 1200), 3500),
     ("provider-form",   "index.html", FORM,          (1440, 1400), 3500),
     ("docs",            "index.html", DOCS,          (1440, 1400), 3500),
+    ("providers-add",   "index.html", ADD,           (1440, 1400), 3500),
+    ("provider-prefill","index.html", PREFILL,       (1440, 1400), 4000),
     ("docs-dark",       "index.html", DOCS + ";" + DARK, (1440, 1400), 3500),
     ("overview-mobile", "index.html", None,          (390, 844),  3000),
     ("providers-mobile","index.html", TAB,           (390, 844),  3000),

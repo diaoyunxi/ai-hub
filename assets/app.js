@@ -39,6 +39,53 @@
       seq: 0, offline: false },
   };
 
+  /* ---------------- 常用提供商目录（Base URL 与密钥入口按官方文档核对） ---------------- */
+  const PROVIDER_CATALOG = [
+    { id:'openai', name:'openai', label:'OpenAI', desc:'GPT 系列官方接口',
+      base:'https://api.openai.com/v1', keyUrl:'https://platform.openai.com/api-keys', keyLabel:'API keys', color:'#10a37f' },
+    { id:'deepseek', name:'deepseek', label:'DeepSeek', desc:'官方直连，无需 /v1 后缀',
+      base:'https://api.deepseek.com', keyUrl:'https://platform.deepseek.com/api_keys', keyLabel:'API keys', color:'#4d6cff' },
+    { id:'dashscope', name:'qwen', label:'阿里云百炼 · 通义千问', desc:'华北2（北京）OpenAI 兼容端点',
+      base:'https://dashscope.aliyuncs.com/compatible-mode/v1', keyUrl:'https://bailian.console.aliyun.com/', keyLabel:'百炼控制台 · API-KEY', color:'#7c6cff' },
+    { id:'moonshot', name:'moonshot', label:'Moonshot · Kimi', desc:'Kimi 开放平台 OpenAI 兼容端点',
+      base:'https://api.moonshot.cn/v1', keyUrl:'https://platform.moonshot.cn/', keyLabel:'开放平台 · API Keys', color:'#38bfa0' },
+    { id:'zhipu', name:'zhipu', label:'智谱 GLM', desc:'OpenAI Chat Completion 协议',
+      base:'https://open.bigmodel.cn/api/paas/v4', keyUrl:'https://bigmodel.cn/usercenter/proj-mgmt/apikeys', keyLabel:'API Keys', color:'#5b8def' },
+    { id:'siliconflow', name:'siliconflow', label:'硅基流动 SiliconFlow', desc:'一个 Key 接入多家开源模型',
+      base:'https://api.siliconflow.cn/v1', keyUrl:'https://cloud.siliconflow.cn/', keyLabel:'API 密钥', color:'#ff9a6c' },
+    { id:'volcengine', name:'ark', label:'火山方舟 · 豆包', desc:'华北区域通用 API',
+      base:'https://ark.cn-beijing.volces.com/api/v3', keyUrl:'https://console.volcengine.com/ark', keyLabel:'API Key 管理', color:'#ff6cb5' },
+    { id:'gemini', name:'gemini', label:'Google Gemini', desc:'OpenAI 兼容端点',
+      base:'https://generativelanguage.googleapis.com/v1beta/openai', keyUrl:'https://aistudio.google.com/app/apikey', keyLabel:'API Key', color:'#e8a13a' },
+  ];
+
+  function renderCatalog() {
+    const box = $('#providerCatalog'); if (!box) return;
+    box.innerHTML = PROVIDER_CATALOG.map(c => `
+      <div class="card glass catalog-card" data-catalog="${esc(c.id)}">
+        <div class="catalog-card__head">
+          <div class="catalog-card__logo" style="background:${esc(c.color)}">${esc(c.label.slice(0,1).toUpperCase())}</div>
+          <div><h4>${esc(c.label)}</h4><small>${esc(c.desc)}</small></div>
+        </div>
+        <code class="catalog-card__base">${esc(c.base)}</code>
+        <div class="catalog-card__foot">
+          <a class="btn btn--ghost btn--xs" href="${esc(c.keyUrl)}" target="_blank" rel="noopener noreferrer" title="跳转到官方控制台获取 API Key">获取 API Key ↗</a>
+          <button class="btn btn--primary btn--xs" data-catalog-add="${esc(c.id)}" type="button">添加</button>
+        </div>
+        <span class="catalog-card__key">${esc(c.keyLabel)}</span>
+      </div>`).join('');
+    $$('[data-catalog-add]', box).forEach(btn => btn.onclick = (e) => {
+      e.stopPropagation();
+      const c = PROVIDER_CATALOG.find(x => x.id === btn.dataset.catalogAdd);
+      if (c) openProviderForm(null, { name:c.name, display_name:c.label, base_url:c.base });
+    });
+    $$('.catalog-card', box).forEach(card => card.onclick = (e) => {
+      if (e.target.closest('a') || e.target.closest('button')) return;
+      const c = PROVIDER_CATALOG.find(x => x.id === card.dataset.catalog);
+      if (c) openProviderForm(null, { name:c.name, display_name:c.label, base_url:c.base });
+    });
+  }
+
   /* ---------------- 反馈：Toast ---------------- */
   function toast(msg, type = 'success') {
     const el = document.createElement('div');
@@ -82,12 +129,24 @@
   $('#mobileMenuBtn').onclick = () => { sidebar.classList.add('is-mobile-open'); $('#mobileScrim').classList.add('is-open'); };
   $('#mobileScrim').onclick = closeMobileMenu;
 
+  function switchSub(sub) {
+    S.sub = sub;
+    $$('.subnav__item').forEach(b => { const on = b.dataset.sub === sub; b.classList.toggle('is-active', on); b.setAttribute('aria-selected', String(on)); });
+    $$('.sub-panel').forEach(p => p.classList.toggle('is-active', p.id === `sub-${sub}`));
+    if (sub === 'add') renderCatalog();
+  }
+  $$('.subnav__item').forEach(b => b.onclick = () => switchSub(b.dataset.sub));
+  $('#customProviderBtn').onclick = () => openProviderForm();
+  $('#addProviderBtn').onclick = () => switchSub('add');
+  $('#quickAddBtn').onclick = () => switchSub('add');
+
   function switchTab(tab) {
     S.tab = tab;
     $$('.tab').forEach(t => { const on = t.dataset.tab === tab; t.classList.toggle('is-active', on); t.setAttribute('aria-selected', String(on)); });
     $$('.tab-panel').forEach(p => p.classList.toggle('is-active', p.id === `panel-${tab}`));
     $$('.nav__item[data-nav]').forEach(n => n.classList.toggle('is-active', n.dataset.nav === tab));
     $('#crumbCurrent').textContent = crumbs[tab] || '总览';
+    if (tab === 'providers' && $('#sub-add')?.classList.contains('is-active')) switchSub('added');
     if (tab === 'overview') { renderCharts(); buildTopology(); }
     closeMobileMenu();
   }
@@ -768,8 +827,8 @@
     renderModels();
   }
 
-  function providerFormHTML(p) {
-    const v = (k, d='') => esc(p && p[k] != null ? p[k] : d);
+  function providerFormHTML(p, prefill = null) {
+    const v = (k, d='') => esc(prefill && prefill[k] != null ? prefill[k] : (p && p[k] != null ? p[k] : d));
     return `
       <div class="form-grid">
         <div class="field" data-field="name"><label class="field__label" for="fName">前缀名 <span class="required">*</span></label>
@@ -850,14 +909,14 @@
     if (showAll || f.timeout_secs) set('timeout_secs', f.timeout_secs >= 1 && f.timeout_secs <= 3600 ? '' : '范围 1~3600 秒');
     return ok;
   }
-  function openProviderForm(p = null) {
+  function openProviderForm(p = null, prefill = null) {
     dirty = false;
     modelPicker = { items: (p ? (p.models || []).slice() : []).map(id => ({ id, checked:true })), initial: (p ? (p.models || []).slice() : []), fetched:false };
     openModal({
       title: p ? '编辑提供商' : '添加提供商',
       subtitle: p ? `ID: ${p.id} · 修改后即时写回 config.toml` : '接入一个 OpenAI 兼容的 AI 服务',
       width: 720,
-      content: providerFormHTML(p),
+      content: providerFormHTML(p, prefill),
       buttons: [
         { label:'取消', variant:'btn--ghost', loading:false, onClick:() => closeModal(true) },
         { label: p ? '保存修改' : '确认添加', variant:'btn--primary', onClick: async (btn) => {
@@ -1053,8 +1112,6 @@
     S.selected.clear(); await loadAll();
   };
   document.addEventListener('click', (e) => { if (!e.target.closest('#bulkDropdown')) $('#bulkDropdown').classList.remove('is-open'); });
-  $('#addProviderBtn').onclick = () => openProviderForm();
-  $('#quickAddBtn').onclick = () => openProviderForm();
   $('#logoutBtn').onclick = async () => {
     const btn = $('#logoutBtn');
     btn.classList.add('is-loading'); btn.disabled = true;

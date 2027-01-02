@@ -185,6 +185,11 @@
 
       <!-- ======================= Tab 2：提供商与模型 ======================= -->
       <section class="tab-panel" id="panel-providers" role="tabpanel">
+        <div class="subnav glass" role="tablist" aria-label="提供商子导航">
+          <button class="subnav__item is-active" data-sub="added" role="tab" aria-selected="true">已添加</button>
+          <button class="subnav__item" data-sub="add" role="tab" aria-selected="false">添加</button>
+        </div>
+        <div class="sub-panel is-active" id="sub-added" role="tabpanel">
         <div class="card glass filter-card">
           <div class="filter-row">
             <div class="search-box search-box--lg">
@@ -245,6 +250,18 @@
             <div class="pager__pages" id="pagerPages"></div>
           </div>
         </div>
+        </div>
+
+        <div class="sub-panel" id="sub-add" role="tabpanel">
+          <div class="card card--gradient glass add-hero">
+            <div><h2>添加提供商</h2><p>选择常用服务可自动填好 Base URL，填入 API Key 后从上游获取模型并勾选加入。</p></div>
+            <button class="btn btn--primary btn--sm" id="customProviderBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>自定义提供商
+            </button>
+          </div>
+          <div class="add-grid" id="providerCatalog"></div>
+          <p class="card__sub add-disclaimer">Base URL 与密钥入口依据各平台官方文档整理，可能随时间调整；实际地址与可用模型请以对应官方控制台为准。</p>
+        </div>
       </section>
 
       <!-- ======================= Tab 3：接口文档 ======================= -->
@@ -282,6 +299,7 @@
               <li><b>protect_v1 = true</b> 时远程调用需 Bearer token；公网建议置于 HTTPS 反代之后</li>
               <li>模型在管理台填好 Base URL 与 API Key 后由服务端代拉上游 <b>/models</b>，勾选加入，允许 0 个模型保存</li>
               <li>强调色用色相环与预设点选择，色相 / 饱和度 / 亮度滑块常驻联动；旧配置自定义色会收进预设点</li>
+              <li>「提供商与模型」页内分「已添加 / 添加」；添加页列出常用提供商与官方 API Key 入口，点卡片打开预填 Base URL 的弹窗</li>
             </ul>
           </div>
         </div>
