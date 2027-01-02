@@ -41,7 +41,10 @@ pub struct ProviderInput {
     #[serde(default)] pub name: String,
     #[serde(default)] pub display_name: String,
     #[serde(default)] pub base_url: String,
+    /// 兼容旧版单值提交
     #[serde(default)] pub api_key: String,
+    /// 表单里一行一个 / 逗号分隔，后端拆成列表
+    #[serde(default)] pub api_keys: Vec<String>,
     #[serde(default)] pub models: Vec<String>,
     #[serde(default = "input_true")] pub enabled: bool,
     #[serde(default = "input_color")] pub color: String,
@@ -52,23 +55,28 @@ pub struct ProviderInput {
 
 #[derive(Serialize)]
 struct ProviderView {
-    #[serde(flatten)] provider: Provider,
+    #[serde(flatten)] provider: serde_json::Map<String, Value>,
     aliases: Vec<String>,
-    key_hint: String,
+    /// 每个 key 的脱敏尾号
+    key_hints: Vec<String>,
+    key_count: usize,
     model_count: usize,
     limit_summary: String,
 }
 
+fn key_hint(k: &str) -> String {
+    let tail: String = k.chars().rev().take(4).collect::<String>().chars().rev().collect();
+    format!("••••{}", tail)
+}
+
 fn view(p: &Provider) -> ProviderView {
     let aliases = p.models.iter().map(|m| p.alias(m)).collect();
-    let key_hint = if p.api_key.is_empty() {
-        String::new()
-    } else {
-        let tail: String = p.api_key.chars().rev().take(4).collect::<String>().chars().rev().collect();
-        format!("••••••••{}", tail)
-    };
+    let key_hints = p.keys().iter().map(|k| key_hint(k)).collect::<Vec<_>>();
+    let key_count = key_hints.len();
     let limit_summary = p.limit.as_ref().map(|r| r.summary()).unwrap_or_else(|| "未配置".into());
-    ProviderView { provider: p.clone(), aliases, key_hint, model_count: p.models.len(), limit_summary }
+    let mut provider = serde_json::to_value(p).unwrap().as_object().cloned().unwrap_or_default();
+    provider.remove("api_key"); provider.remove("api_keys"); // 管理接口不回显密钥明文
+    ProviderView { provider, aliases, key_hints, key_count, model_count: p.models.len(), limit_summary }
 }
 
 fn validate(i: &ProviderInput) -> ApiResult<()> {
@@ -91,8 +99,22 @@ fn validate(i: &ProviderInput) -> ApiResult<()> {
         if !r.is_time() { return Err(bad("目前仅支持时间窗口类限流规则")); }
         if !["sliding", "fixed"].contains(&r.window_kind.as_str()) { return Err(bad("窗口类型仅支持 sliding / fixed")); }
         if !["requests", "tokens"].contains(&r.metric.as_str()) { return Err(bad("计量维度仅支持 requests / tokens")); }
+        if !r.valid_scope() { return Err(bad("限流作用域仅支持 shared / per_key")); }
     }
     Ok(())
+}
+
+/// 支持一行一个或逗号分隔；去空去重、保持顺序
+fn split_keys(single: &str, many: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    fn is_sep(c: char) -> bool { c == ',' || c == '\n' || c == '\r' }
+    let raw = many.iter().flat_map(|x| x.split(is_sep))
+        .chain(single.split(is_sep));
+    for k in raw {
+        let k = k.trim();
+        if !k.is_empty() && !k.starts_with('•') && !out.contains(&k.to_string()) { out.push(k.to_string()); }
+    }
+    out
 }
 
 fn to_provider(i: ProviderInput, id: String) -> Provider {
@@ -101,7 +123,8 @@ fn to_provider(i: ProviderInput, id: String) -> Provider {
         name: i.name.trim().to_string(),
         display_name: i.display_name.trim().to_string(),
         base_url: i.base_url.trim().to_string(),
-        api_key: i.api_key.trim().to_string(),
+        api_keys: split_keys(&i.api_key, &i.api_keys),
+        api_key: String::new(),
         models: i.models.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
         enabled: i.enabled,
         protocol: "openai".into(),
@@ -146,10 +169,10 @@ pub async fn update_provider(
     if cfg.providers.iter().any(|p| p.name == i.name.trim() && p.id != id) {
         return Err(bad("该前缀名已被其他提供商使用"));
     }
-    // UI 不回显真实密钥：留空或掩码时保持原值
-    let key = if i.api_key.trim().is_empty() || i.api_key.starts_with('•') { old.api_key.clone() } else { i.api_key.trim().to_string() };
+    // UI 不回显真实密钥：留空或掩码时保持原有 keys
     let mut p = to_provider(i, id.clone());
-    p.api_key = key;
+    if p.api_keys.is_empty() { p.api_keys = old.api_keys.clone(); }
+    p.api_key = String::new();
     p.protocol = old.protocol;
     *cfg.providers.iter_mut().find(|p| p.id == id).unwrap() = p.clone();
     cfg.save().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -265,14 +288,15 @@ pub struct FetchModelsInput {
 
 /// POST /api/providers/fetch-models —— 临时凭据拉取，不写回配置（新增时凭据尚未落盘）
 pub async fn fetch_models(State(st): State<AppState>, Json(i): Json<FetchModelsInput>) -> ApiResult<Response> {
-    let models = fetch_upstream_models(&st, &i.base_url, &i.api_key).await?;
+    let keys = split_keys(&i.api_key, &[]);
+    let models = fetch_upstream_models(&st, &i.base_url, keys.first().map(String::as_str).unwrap_or("")).await?;
     Ok(ok_json(json!({ "data": models, "count": models.len() })))
 }
 
 /// GET /api/providers/:id/models —— 用已保存的凭据拉取（编辑 / 刷新）
 pub async fn provider_models(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let p = st.config.read().await.find(&id).cloned().ok_or_else(|| not_found("提供商不存在"))?;
-    let models = fetch_upstream_models(&st, p.base(), &p.api_key).await?;
+    let models = fetch_upstream_models(&st, p.base(), p.keys().first().copied().unwrap_or("")).await?;
     Ok(ok_json(json!({ "data": models, "count": models.len() })))
 }
 
@@ -280,7 +304,7 @@ pub async fn test_provider(State(st): State<AppState>, Path(id): Path<String>) -
     let p = st.config.read().await.find(&id).cloned().ok_or_else(|| not_found("提供商不存在"))?;
     let started = Instant::now();
     let url = format!("{}/models", p.base());
-    let res = st.client.get(&url).bearer_auth(&p.api_key)
+    let res = st.client.get(&url).bearer_auth(p.keys().first().copied().unwrap_or(""))
         .timeout(Duration::from_secs(15)).send().await;
     let (ok, status, msg) = match res {
         Ok(r) => {
@@ -342,22 +366,26 @@ pub async fn list_models(State(st): State<AppState>) -> Response {
 struct AttemptErr {
     status: u16,
     reason: String,
+    /// 是否应换下一个模型（auto）
     retryable: bool,
     bytes: Vec<u8>,
+    /// 本地限流耗尽时：窗口重置剩余秒数（用于直接调用排队 / auto 冷却）
+    reset_secs: u64,
 }
 
-/// 向单个提供商发一次 chat/completions；可重试错误（429 / 5xx / 超时 / 网络）带 retryable 标记
-async fn attempt(st: &AppState, provider: &Provider, body: &Value) -> Result<reqwest::Response, AttemptErr> {
+/// 向单个提供商、用指定 key 发一次 chat/completions
+async fn attempt(st: &AppState, provider: &Provider, key: &str, body: &Value) -> Result<reqwest::Response, AttemptErr> {
     let url = format!("{}/chat/completions", provider.base());
     let send = st.client.post(&url)
-        .bearer_auth(&provider.api_key)
+        .bearer_auth(key)
         .timeout(Duration::from_secs(provider.timeout_secs))
         .json(body)
         .send().await;
     let resp = match send {
         Ok(r) => r,
         Err(e) => return Err(AttemptErr {
-            status: 502, reason: format!("上游请求失败: {}", e), retryable: true, bytes: Vec::new(),
+            status: 502, reason: format!("上游请求失败: {}", e), retryable: true,
+            bytes: Vec::new(), reset_secs: 0,
         }),
     };
     let status = resp.status().as_u16();
@@ -367,7 +395,7 @@ async fn attempt(st: &AppState, provider: &Provider, body: &Value) -> Result<req
     let reason = if status == 429 { "上游限流 429".into() }
         else if status >= 500 { format!("上游故障 HTTP {}", status) }
         else { format!("上游返回 HTTP {}", status) };
-    Err(AttemptErr { status, reason, retryable, bytes })
+    Err(AttemptErr { status, reason, retryable, bytes, reset_secs: 0 })
 }
 
 /// 某别名实际生效的限流规则（模型级覆盖优先）
@@ -381,10 +409,74 @@ fn cooldown_for(rule: Option<&LimitRule>) -> u64 {
     rule.filter(|r| r.active()).map(|r| r.window_secs).unwrap_or(FALLBACK_COOLDOWN_SECS)
 }
 
+/// key 指纹：只用于计数与冷却，绝不落地明文
+fn key_fp(key: &str) -> String { crate::config::sha256_hex(key)[..8].to_string() }
+fn key_token(alias: &str, key: &str) -> String { format!("{}#{}", alias, key_fp(key)) }
+/// per_key 作用域下每个 key 一个窗口；shared 沿用别名整体窗口
+fn quota_alias(alias: &str, rule: Option<&LimitRule>, key: &str) -> String {
+    match rule {
+        Some(r) if r.active() && r.per_key() => key_token(alias, key),
+        _ => alias.to_string(),
+    }
+}
+
 fn local_429(msg: &str) -> Response {
     (StatusCode::TOO_MANY_REQUESTS, Json(json!({
         "error": { "message": msg, "type": "rate_limit_error" }
     }))).into_response()
+}
+
+/// 本地预判 + 选 key + 发上游：按固定顺序优先并记住当前 key，
+/// 某 key 本地超限或上游 429 就自动跳到下一个 key（不换模型）。
+/// 返回 (响应, 使用的 key, 计数的配额键)
+async fn dispatch(
+    st: &AppState, provider: &Provider, alias: &str, body: &Value, rule: Option<&LimitRule>,
+) -> Result<(reqwest::Response, String, String), AttemptErr> {
+    let keys: Vec<String> = provider.keys().iter().map(|k| k.to_string()).collect();
+    if keys.is_empty() {
+        return Err(AttemptErr { status: 502, reason: "未配置 API Key".into(), retryable: true, bytes: Vec::new(), reset_secs: 0 });
+    }
+    let current = st.key_current(&provider.id).await;
+    let start = current.as_ref()
+        .and_then(|fp| keys.iter().position(|k| key_fp(k) == fp))
+        .unwrap_or(0);
+    let order: Vec<usize> = (start..keys.len()).chain(0..start).collect();
+    let cooling = st.key_cooldowns().await;
+    let mut reset = 0u64;
+
+    for i in order {
+        let key = &keys[i];
+        let token = key_token(alias, key);
+        let qalias = quota_alias(alias, rule, key);
+        if let Some(sec) = cooling.get(&token) {
+            reset = if reset == 0 { *sec } else { reset.min(*sec) };
+            continue;
+        }
+        if let Some(r) = rule.filter(|r| r.active()) {
+            let (exceeded, view) = st.limit_reserve(&qalias, Some(r)).await;
+            if exceeded {
+                reset = if reset == 0 { view.reset_secs } else { reset.min(view.reset_secs) };
+                continue; // 只换 key
+            }
+        }
+        match attempt(st, provider, key, body).await {
+            Ok(resp) => {
+                st.key_set_current(&provider.id, &key_fp(key)).await; // 记住当前 key
+                return Ok((resp, key.clone(), qalias));
+            }
+            Err(e) if e.status == 429 => {
+                // 没预测到、被上游限流：该 key 按窗口冷却，换下一个 key 重试
+                st.key_cool(&token, cooldown_for(rule)).await;
+                reset = cooldown_for(rule);
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(AttemptErr {
+        status: 429, reason: "全部 API Key 均受限".into(), retryable: true,
+        bytes: Vec::new(), reset_secs: reset.max(1),
+    })
 }
 
 /// 把一次成功的上游响应转成对外响应（含 SSE 改写、阶段推进与统计）
@@ -457,35 +549,36 @@ pub async fn chat_completions(State(st): State<AppState>, Json(mut body): Json<V
     };
     let alias = provider.alias(&origin);
     let rule = effective_limit(&cfg, &alias);
-    // 本地预判：达上限时不发上游；直接指定该别名则排队等窗口重置
-    let (mut exceeded, mut view) = st.limit_reserve(&alias, rule.as_ref()).await;
-    if exceeded {
-        let wait = view.reset_secs.min(provider.timeout_secs);
-        if wait > 0 { tokio::time::sleep(Duration::from_secs(wait)).await; }
-        (exceeded, view) = st.limit_reserve(&alias, rule.as_ref()).await;
-        if exceeded {
-            st.record(&provider.name, &alias, 429, false, started.elapsed().as_millis() as u64, stream).await;
-            return Ok(local_429(&format!("本地限流：{}（{}），窗口 {}s 后重置", alias, view.summary, view.reset_secs)));
-        }
-    }
-
     let req_id = st.begin_request(&provider.name, &alias, &origin, stream).await;
     body["model"] = json!(origin);
     st.set_phase(&req_id, Phase::Upstream).await;
 
-    let resp = match attempt(&st, &provider, &body).await {
-        Ok(r) => r,
+    // 全部 key 都受限时：直接指定该别名的请求排队等窗口重置（只换 key，不换模型）
+    let mut result = dispatch(&st, &provider, &alias, &body, rule.as_ref()).await;
+    let mut wait = 0u64;
+    if let Err(e) = &result {
+        if e.status == 429 && e.reset_secs > 0 { wait = e.reset_secs.min(provider.timeout_secs); }
+    }
+    if wait > 0 {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        result = dispatch(&st, &provider, &alias, &body, rule.as_ref()).await;
+    }
+    let (resp, _key, qalias) = match result {
+        Ok(x) => x,
         Err(e) => {
             st.fail_request(&req_id).await;
             st.record(&provider.name, &alias, e.status, false, started.elapsed().as_millis() as u64, stream).await;
+            if e.status == 429 && e.bytes.is_empty() {
+                return Ok(local_429(&format!("本地限流：{}（{}），窗口 {}s 后重置", alias, e.reason, e.reset_secs)));
+            }
             let code = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY);
             return Ok((code, Json(error_body(&e.bytes, &e.reason))).into_response());
         }
     };
-    forward_response(&st, resp, &alias, Some(&alias), &req_id, &provider.name, started, stream).await
+    forward_response(&st, resp, &alias, Some(&qalias), &req_id, &provider.name, started, stream).await
 }
 
-/// auto：按配置顺序链逐个尝试，本地预判与 429 / 5xx / 超时都会换下一个
+/// auto：按配置顺序链逐个尝试；单 key 受限只换 key，整模型不可用才换下一个模型
 async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, cfg: &Config) -> ApiResult<Response> {
     let chain = cfg.auto_chain();
     let cooling = st.auto_cooldowns().await;
@@ -511,30 +604,24 @@ async fn auto_chat(st: &AppState, body: Value, stream: bool, started: Instant, c
     for (provider, origin, alias) in candidates {
         tried.push(alias.clone());
         let rule = effective_limit(cfg, &alias);
-        let (exceeded, view) = st.limit_reserve(&alias, rule.as_ref()).await;
-        if exceeded {
-            // 本地预判到限流：视同 429，不请求上游，顺延并按窗口冷却
-            let reason = format!("本地限流预判（{}）", view.summary);
-            last_reason = format!("{}: {}", alias, reason);
-            let cd = view.reset_secs.max(1);
-            st.auto_attempt(&alias, 429, false, &reason, cd, true).await;
-            continue;
-        }
         st.bind_request(&req_id, &provider.name, "auto", &origin).await;
         st.set_phase(&req_id, Phase::Upstream).await;
         let mut b = body.clone();
         b["model"] = json!(origin);
-        match attempt(st, &provider, &b).await {
-            Ok(resp) => {
+        match dispatch(st, &provider, &alias, &b, rule.as_ref()).await {
+            Ok((resp, _key, qalias)) => {
                 let status = resp.status().as_u16();
                 st.auto_attempt(&alias, status, true, "命中", cooldown_for(rule.as_ref()), false).await;
-                return forward_response(st, resp, "auto", Some(&alias), &req_id, &provider.name, started, stream).await;
+                return forward_response(st, resp, "auto", Some(&qalias), &req_id, &provider.name, started, stream).await;
             }
             Err(e) => {
-                last_reason = format!("{}: {}", alias, e.reason);
-                // 没预测到时的兜底：上游真 429/5xx 按该模型限流窗口冷却
-                let cd = if e.status == 429 { cooldown_for(rule.as_ref()) } else { FALLBACK_COOLDOWN_SECS };
-                st.auto_attempt(&alias, e.status, false, &e.reason, cd, e.retryable).await;
+                let local = e.status == 429 && e.bytes.is_empty();
+                let reason = if local { format!("本地限流预判（{}）", e.reason) } else { e.reason.clone() };
+                last_reason = format!("{}: {}", alias, reason);
+                let cd = if e.status == 429 && e.reset_secs > 0 { e.reset_secs.max(1) }
+                    else if e.status == 429 { cooldown_for(rule.as_ref()) }
+                    else { FALLBACK_COOLDOWN_SECS };
+                st.auto_attempt(&alias, e.status, false, &reason, cd, e.retryable).await;
                 st.record(&provider.name, &alias, e.status, false, started.elapsed().as_millis() as u64, stream).await;
                 if e.retryable { continue; }
                 st.fail_request(&req_id).await;
@@ -557,18 +644,60 @@ pub struct AutoInput {
     #[serde(default)] pub order: Option<Vec<String>>,
 }
 
-/// GET /api/auto —— 顺序链、全量别名、限流配额、冷却倒计时、最近结果与命中计数
+#[derive(Serialize)]
+struct KeyQuotaView {
+    label: String,
+    enabled: bool,
+    used: u64,
+    max: u64,
+    remaining: u64,
+    reset_secs: u64,
+    cooling: u64,
+}
+
+/// GET /api/auto —— 顺序链、全量别名、逐 key 配额、冷却倒计时、最近结果与命中计数
 pub async fn get_auto(State(st): State<AppState>) -> Response {
     let cfg = st.config.read().await;
     let all: Vec<String> = cfg.aliases().into_iter().map(|(a, _)| a).collect();
     let items: Vec<(String, Option<LimitRule>)> = all.iter()
         .map(|a| (a.clone(), effective_limit(&cfg, a))).collect();
     let limits = st.limit_view_all(&items).await;
+    let key_cooling = st.key_cooldowns().await;
+    let mut key_limits: HashMap<String, Vec<KeyQuotaView>> = HashMap::new();
+    for (a, rule) in &items {
+        let segs: Vec<KeyQuotaView> = match cfg.resolve(a) {
+            Some((p, _)) if rule.as_ref().map(|r| r.active() && r.per_key()).unwrap_or(false) => {
+                let r = rule.as_ref().unwrap();
+                let mut v = Vec::new();
+                for k in p.keys() {
+                    let qa = quota_alias(a, Some(r), k);
+                    let q = st.limit_status(&qa, Some(r)).await;
+                    v.push(KeyQuotaView {
+                        label: key_hint(k), enabled: q.enabled, used: q.used, max: q.max,
+                        remaining: q.remaining, reset_secs: q.reset_secs,
+                        cooling: *key_cooling.get(&key_token(a, k)).unwrap_or(&0),
+                    });
+                }
+                v
+            }
+            Some((p, _)) => {
+                let q = st.limit_status(a, rule.as_ref()).await;
+                vec![KeyQuotaView {
+                    label: if p.keys().len() > 1 { format!("整体 · {} 个 Key", p.keys().len()) } else { "整体".into() },
+                    enabled: q.enabled, used: q.used, max: q.max,
+                    remaining: q.remaining, reset_secs: q.reset_secs, cooling: 0,
+                }]
+            }
+            None => Vec::new(),
+        };
+        key_limits.insert(a.clone(), segs);
+    }
     let (hits, last, cooldown) = st.auto_view().await;
     ok_json(json!({
         "enabled": cfg.auto.enabled,
         "order": cfg.auto_chain(), "all": all,
-        "hits": hits, "last": last, "cooldown": cooldown, "limits": limits,
+        "hits": hits, "last": last, "cooldown": cooldown,
+        "limits": limits, "key_limits": key_limits,
     }))
 }
 

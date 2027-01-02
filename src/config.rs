@@ -95,7 +95,11 @@ pub struct Provider {
     pub display_name: String,
     /// 例如 https://dashscope.aliyuncs.com/compatible-mode/v1
     pub base_url: String,
-    #[serde(default)]
+    /// 多个 API Key（同一提供商下按固定顺序优先，可自动跳过受限的 key）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_keys: Vec<String>,
+    /// 兼容旧版单 key 配置（读取时迁移到 api_keys，不再写出）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
     /// 该提供商下需要暴露的原始模型名（可含 "/"）
     #[serde(default)]
@@ -123,6 +127,16 @@ impl Provider {
         if self.display_name.is_empty() { &self.name } else { &self.display_name }
     }
     pub fn base(&self) -> &str { self.base_url.trim_end_matches('/') }
+    /// 可用的 API Key 列表（去空去重，保持配置顺序）
+    pub fn keys(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut it = self.api_keys.iter().map(|s| s.trim()).chain(
+            std::iter::once(self.api_key.trim()).filter(|s| !s.is_empty()));
+        for k in it.by_ref() {
+            if !k.is_empty() && !out.contains(&k) { out.push(k); }
+        }
+        out
+    }
     /// 原模型名 -> 对外暴露名：@qwen/qwen/qwen3.5plus
     pub fn alias(&self, model: &str) -> String { format!("@{}/{}", self.name, model) }
     /// 该模型实际生效的限流规则：模型级覆盖优先，否则用提供商级
@@ -164,7 +178,9 @@ impl LimitRule {
     pub fn is_time(&self) -> bool { self.kind.is_empty() || self.kind == "time" }
     pub fn is_fixed(&self) -> bool { self.window_kind == "fixed" }
     pub fn by_tokens(&self) -> bool { self.metric == "tokens" }
+    pub fn per_key(&self) -> bool { self.scope == "per_key" }
     pub fn active(&self) -> bool { self.enabled && self.is_time() && self.valid() }
+    pub fn valid_scope(&self) -> bool { matches!(self.scope.as_str(), "shared" | "per_key") }
     pub fn valid(&self) -> bool {
         self.window_secs >= 1 && self.window_secs <= 86400
             && self.max_requests >= 1 && self.max_requests <= 1_000_000
@@ -172,11 +188,11 @@ impl LimitRule {
     /// 一句话摘要，供 UI 展示
     pub fn summary(&self) -> String {
         if !self.active() { return "未启用".into(); }
-        format!("{}秒内 {} {}{}",
+        format!("{}秒内 {} {} · {}",
             self.window_secs,
             if self.is_fixed() { "固定窗口" } else { "滑动窗口" },
             if self.by_tokens() { format!("最多 {} tokens", self.max_requests) } else { format!("最多 {} 次", self.max_requests) },
-            "")
+            if self.per_key() { "单 Key 分别计" } else { "整体共享" })
     }
 }
 
@@ -217,21 +233,21 @@ impl Config {
                 Provider {
                     id: "qwen".into(), name: "qwen".into(), display_name: "通义千问".into(),
                     base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
-                    api_key: String::new(), models: vec!["qwen/qwen3.5plus".into(), "qwen-plus".into()],
+                    api_keys: Vec::new(), api_key: String::new(), models: vec!["qwen/qwen3.5plus".into(), "qwen-plus".into()],
                     enabled: false, protocol: "openai".into(), color: "#7c6cff".into(), timeout_secs: 120,
                     limit: None, model_limits: HashMap::new(),
                 },
                 Provider {
                     id: "deepseek".into(), name: "deepseek".into(), display_name: "DeepSeek".into(),
                     base_url: "https://api.deepseek.com/v1".into(),
-                    api_key: String::new(), models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
+                    api_keys: Vec::new(), api_key: String::new(), models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
                     enabled: false, protocol: "openai".into(), color: "#4d8dff".into(), timeout_secs: 120,
                     limit: None, model_limits: HashMap::new(),
                 },
                 Provider {
                     id: "openai".into(), name: "openai".into(), display_name: "OpenAI".into(),
                     base_url: "https://api.openai.com/v1".into(),
-                    api_key: String::new(), models: vec!["gpt-4o".into(), "gpt-4o-mini".into()],
+                    api_keys: Vec::new(), api_key: String::new(), models: vec!["gpt-4o".into(), "gpt-4o-mini".into()],
                     enabled: false, protocol: "openai".into(), color: "#38bfa0".into(), timeout_secs: 120,
                     limit: None, model_limits: HashMap::new(),
                 },
@@ -256,11 +272,22 @@ impl Config {
         }
         let text = std::fs::read_to_string(path)?;
         let mut cfg: Config = toml::from_str(&text)?;
-        // 旧版本配置已设置密码但没有 setup_completed 字段：视为已完成首次设置
-        if !cfg.auth.setup_completed && cfg.auth.enabled() {
-            cfg.auth.setup_completed = true;
-            cfg.save_to(path)?;
+        // 兼容旧版单 key 配置：迁移到 api_keys 并清理旧字段
+        let migrated = cfg.providers.iter_mut().any(|p| p.api_keys.is_empty() && !p.api_key.trim().is_empty());
+        if migrated {
+            for p in cfg.providers.iter_mut() {
+                if p.api_keys.is_empty() && !p.api_key.trim().is_empty() {
+                    p.api_keys = vec![p.api_key.trim().to_string()];
+                }
+                p.api_key.clear();
+            }
         }
+        // 旧版本配置已设置密码但没有 setup_completed 字段：视为已完成首次设置
+        let auth_migrated = !cfg.auth.setup_completed && cfg.auth.enabled();
+        if auth_migrated {
+            cfg.auth.setup_completed = true;
+        }
+        if migrated || auth_migrated { cfg.save_to(path)?; }
         Ok(cfg)
     }
 

@@ -67,10 +67,13 @@ window.__aihub_t0 = Date.now();
 window.fetch = async function(url, opt){
   const j = (o) => ({status:200, ok:true, json:async()=>o});
   const providers = [
-    {id:'qwen',name:'qwen',display_name:'通义千问',base_url:'https://x/v1',api_key:'',
-     models:['qwen/qwen3.5plus','qwen-plus'],enabled:true,color:'#7c6cff',timeout_secs:120,aliases:[],key_hint:'',model_count:2},
-    {id:'deepseek',name:'deepseek',display_name:'DeepSeek',base_url:'https://y/v1',api_key:'',
-     models:['deepseek-chat','deepseek-reasoner'],enabled:true,color:'#4d8dff',timeout_secs:120,aliases:[],key_hint:'',model_count:2}
+    {id:'qwen',name:'qwen',display_name:'通义千问',base_url:'https://x/v1',api_keys:['sk-qwen-aaaaa','sk-qwen-bbbbb'],
+     models:['qwen/qwen3.5plus','qwen-plus'],enabled:true,color:'#7c6cff',timeout_secs:120,aliases:[],
+     key_hints:['••••aaaa','••••bbbb'],key_count:2,model_count:2,
+     limit:{kind:'time',enabled:true,window_secs:60,max_requests:20,window_kind:'sliding',metric:'requests',scope:'per_key'}},
+    {id:'deepseek',name:'deepseek',display_name:'DeepSeek',base_url:'https://y/v1',api_keys:['sk-deepseek-cccc'],
+     models:['deepseek-chat','deepseek-reasoner'],enabled:true,color:'#4d8dff',timeout_secs:120,aliases:[],
+     key_hints:['••••cccc'],key_count:1,model_count:2}
   ];
   if (url.includes('/api/auth/status')) return j({auth_enabled:false,setup_required:false});
   if (url.includes('/api/auto/reset')) return j({ok:true});
@@ -86,7 +89,14 @@ window.fetch = async function(url, opt){
       '@qwen/qwen/qwen3.5plus':{enabled:true,used:3,max:20,remaining:17,reset_secs:38,summary:'60秒内 滑动窗口 最多 20 次'},
       '@qwen/qwen-plus':{enabled:true,used:5,max:5,remaining:0,reset_secs:24,summary:'60秒内 固定窗口 最多 5 次'},
       '@deepseek/deepseek-chat':{enabled:true,used:8,max:10,remaining:2,reset_secs:51,summary:'60秒内 滑动窗口 最多 10 次'},
-      '@deepseek/deepseek-reasoner':{enabled:false,used:0,max:0,remaining:0,reset_secs:0,summary:'未配置'}}});
+      '@deepseek/deepseek-reasoner':{enabled:false,used:0,max:0,remaining:0,reset_secs:0,summary:'未配置'}},
+    key_limits:{
+      '@qwen/qwen/qwen3.5plus':[
+        {label:'••••aaaa',enabled:true,used:3,max:20,remaining:17,reset_secs:38,cooling:0},
+        {label:'••••bbbb',enabled:true,used:20,max:20,remaining:0,reset_secs:12,cooling:42}],
+      '@qwen/qwen-plus':[{label:'整体 · 2 个 Key',enabled:true,used:5,max:5,remaining:0,reset_secs:24,cooling:0}],
+      '@deepseek/deepseek-chat':[{label:'整体',enabled:true,used:8,max:10,remaining:2,reset_secs:51,cooling:0}],
+      '@deepseek/deepseek-reasoner':[{label:'整体',enabled:false,used:0,max:0,remaining:0,reset_secs:0,cooling:0}]}});
   if (url.includes('/api/providers/fetch-models') || url.includes('/api/providers/') && url.endsWith('/models'))
     return j({data:['qwen/qwen3.5plus','qwen-plus','qwen-turbo','qwen-max','qwen-vl-plus','deepseek-chat','deepseek-reasoner','gpt-4o-mini'],count:8});
   if (url.includes('/api/providers')) return j({data:providers});
@@ -121,11 +131,11 @@ SHOTS = [
     ("overview-demo",   "index.html", DEMO,          (1440, 1400), 6000),
     ("providers",       "index.html", TAB,           (1440, 1200), 3500),
     ("providers-dark",  "index.html", TAB + ";" + DARK, (1440, 1200), 3500),
-    ("provider-form",   "index.html", FORM,          (1440, 1400), 3500),
+    ("provider-form",   "index.html", FORM,          (1440, 1600), 3500),
     ("docs",            "index.html", DOCS,          (1440, 1400), 3500),
     ("providers-add",   "index.html", ADD,           (1440, 1400), 3500),
     ("auto",            "index.html", AUTO,          (1440, 1200), 3500),
-    ("provider-prefill","index.html", PREFILL,       (1440, 1400), 4000),
+    ("provider-prefill","index.html", PREFILL,       (1440, 1600), 4000),
     ("docs-dark",       "index.html", DOCS + ";" + DARK, (1440, 1400), 3500),
     ("overview-mobile", "index.html", None,          (390, 844),  3000),
     ("providers-mobile","index.html", TAB,           (390, 844),  3000),

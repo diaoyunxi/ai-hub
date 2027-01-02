@@ -213,6 +213,14 @@ fn limit_path() -> std::path::PathBuf {
         .join("ai-hub-limits.json")
 }
 
+#[derive(Debug, Default)]
+pub struct KeyRuntime {
+    /// 提供商 id -> 当前记住使用的 key 指纹
+    pub current: HashMap<String, String>,
+    /// "<别名>#<key 指纹>" -> 冷却到期时刻
+    pub cooldown: HashMap<String, Instant>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<RwLock<Config>>,
@@ -221,6 +229,7 @@ pub struct AppState {
     pub active: Arc<Mutex<ActiveTracker>>,
     pub auto: Arc<Mutex<AutoRuntime>>,
     pub limits: Arc<Mutex<LimitStore>>,
+    pub keys: Arc<Mutex<KeyRuntime>>,
     pub client: reqwest::Client,
     pub started: Instant,
 }
@@ -234,6 +243,7 @@ impl AppState {
             active: Arc::new(Mutex::new(ActiveTracker::default())),
             auto: Arc::new(Mutex::new(AutoRuntime::default())),
             limits: Arc::new(Mutex::new(load_limit_store())),
+            keys: Arc::new(Mutex::new(KeyRuntime::default())),
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
@@ -418,6 +428,7 @@ impl AppState {
     /// 清空全部冷却
     pub async fn auto_reset_cooldown(&self) {
         self.auto.lock().await.cooldown.clear();
+        self.keys.lock().await.cooldown.clear();
     }
 
     pub async fn auto_view(&self) -> (HashMap<String, u64>, HashMap<String, AutoLast>, HashMap<String, u64>) {
@@ -495,6 +506,24 @@ impl AppState {
         }
         save_limit_store(&*store);
         out
+    }
+
+    // ---------------------------------------------------------------- 单 Key 状态
+
+    pub async fn key_current(&self, pid: &str) -> Option<String> {
+        self.keys.lock().await.current.get(pid).cloned()
+    }
+    pub async fn key_set_current(&self, pid: &str, fingerprint: &str) {
+        self.keys.lock().await.current.insert(pid.to_string(), fingerprint.to_string());
+    }
+    /// 返回仍在冷却的 "<别名>#<指纹>" -> 剩余秒数，顺带清理过期项
+    pub async fn key_cooldowns(&self) -> HashMap<String, u64> {
+        let mut k = self.keys.lock().await;
+        k.cooldown.retain(|_, t| *t > Instant::now());
+        k.cooldown.iter().map(|(x, until)| (x.clone(), until.duration_since(Instant::now()).as_secs() + 1)).collect()
+    }
+    pub async fn key_cool(&self, token: &str, secs: u64) {
+        self.keys.lock().await.cooldown.insert(token.to_string(), Instant::now() + Duration::from_secs(secs.max(1)));
     }
 }
 

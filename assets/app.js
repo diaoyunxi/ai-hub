@@ -123,7 +123,7 @@
   };
 
   /* ---------------- Auto 模型：顺序链 / 冷却 / 命中统计 ---------------- */
-  let autoState = { enabled:true, order:[], all:[], hits:{}, last:{}, cooldown:{}, limits:{} };
+  let autoState = { enabled:true, order:[], all:[], hits:{}, last:{}, cooldown:{}, limits:{}, key_limits:{} };
   let autoTimer = 0;
 
   async function loadAuto() {
@@ -132,6 +132,10 @@
     renderAuto();
   }
   function autoLimit(alias) {
+    const segs = autoState.key_limits[alias];
+    if (segs && segs.length) {
+      return segs.map(k => `<span class="auto-item__quota ${k.remaining === 0 || k.cooling ? 'is-full' : ''}" title="${esc(k.label)}">${esc(k.label)}${k.enabled ? ` 剩余 ${k.remaining}/${k.max} · 重置 ${k.reset_secs}s` : ' 未配置'}${k.cooling ? ` · 冷却 ${k.cooling}s` : ''}</span>`).join('');
+    }
     const q = autoState.limits[alias];
     if (!q || !q.enabled) return '<span class="auto-item__quota">限流未配置</span>';
     return `<span class="auto-item__quota ${q.remaining === 0 ? 'is-full' : ''}">剩余 ${q.remaining}/${q.max} · 重置 ${q.reset_secs}s</span>`;
@@ -864,12 +868,13 @@
   /* ---- 限流规则编辑器（时间窗口；窗口类型与计量维度可配置） ---- */
   function limitSummary(r) {
     if (!r || !r.enabled) return '未配置';
-    return `${r.window_secs}s · ${r.window_kind === 'fixed' ? '固定' : '滑动'} · ${r.metric === 'tokens' ? 'Token' : '请求'} ≤ ${r.max_requests}`;
+    const sc = r.scope === 'per_key' ? '单Key' : '整体';
+    return `${r.window_secs}s · ${r.window_kind === 'fixed' ? '固定' : '滑动'} · ${r.metric === 'tokens' ? 'Token' : '请求'} ≤ ${r.max_requests} · ${sc}`;
   }
   function limitEditorHTML(id, r, kind) {
     const on = !!(r && r.enabled);
     const w = r ? (r.window_secs || 60) : 60, m = r ? (r.max_requests || 10) : 10;
-    const wk = r && r.window_kind || 'sliding', mt = r && r.metric || 'requests';
+    const wk = r && r.window_kind || 'sliding', mt = r && r.metric || 'requests', sc = r && r.scope || 'shared';
     return `<div class="limit-editor" data-limit-kind="${kind}" data-limit-id="${esc(id)}">
       <label class="switch"><input type="checkbox" data-limit-enabled ${on ? 'checked' : ''} /><span class="switch__track"></span><span>${kind === 'provider' ? '启用提供商级默认规则' : '单独覆盖（优先于提供商级）'}</span></label>
       <div class="limit-editor__row">
@@ -879,6 +884,8 @@
           <option value="sliding" ${wk === 'sliding' ? 'selected' : ''}>滑动</option><option value="fixed" ${wk === 'fixed' ? 'selected' : ''}>固定</option></select></label>
         <label class="field field--inline"><span class="field__label">计量</span><select data-limit-metric>
           <option value="requests" ${mt === 'requests' ? 'selected' : ''}>请求数</option><option value="tokens" ${mt === 'tokens' ? 'selected' : ''}>Token</option></select></label>
+        <label class="field field--inline"><span class="field__label">作用域</span><select data-limit-scope title="单 Key 分别计：每个 API Key 各自一个窗口，可自动跳过受限的 Key">
+          <option value="shared" ${sc === 'shared' ? 'selected' : ''}>整体共享</option><option value="per_key" ${sc === 'per_key' ? 'selected' : ''}>单 Key 分别计</option></select></label>
         ${kind === 'model' ? '<button class="btn btn--ghost btn--xs" type="button" data-limit-clear>清除覆盖</button>' : ''}
       </div>
       <span class="field__help" data-limit-hint></span>
@@ -891,7 +898,8 @@
     const w = num('[data-limit-window]'), m = num('[data-limit-max]');
     const rule = { kind:'time', enabled:on, window_secs:w, max_requests:m,
       window_kind: el.querySelector('[data-limit-window-kind]')?.value || 'sliding',
-      metric: el.querySelector('[data-limit-metric]')?.value || 'requests' };
+      metric: el.querySelector('[data-limit-metric]')?.value || 'requests',
+      scope: el.querySelector('[data-limit-scope]')?.value || 'shared' };
     const ok = !on || (w >= 1 && w <= 86400 && m >= 1 && m <= 1000000);
     const hint = el.querySelector('[data-limit-hint]');
     if (hint) { hint.textContent = ok ? (on ? limitSummary(rule) : '未启用') : '窗口 1~86400 秒、上限 1~1000000'; hint.classList.toggle('is-error', !ok); }
@@ -985,9 +993,9 @@
         <div class="field span-2" data-field="base_url"><label class="field__label" for="fBase">Base URL <span class="required">*</span></label>
           <input id="fBase" type="url" value="${v('base_url','https://api.example.com/v1')}" placeholder="https://api.example.com/v1" />
           <span class="field__help">OpenAI 兼容端点，网关会追加 /chat/completions 与 /models</span><span class="field__error"></span></div>
-        <div class="field" data-field="api_key"><label class="field__label" for="fKey">API Key</label>
-          <input id="fKey" type="password" value="" placeholder="${p && p.key_hint ? '留空则保持原密钥（'+esc(p.key_hint)+'）' : 'sk-…'}" />
-          <span class="field__help">留空不修改；密钥仅存于服务端 config.toml</span></div>
+        <div class="field" data-field="api_key"><label class="field__label" for="fKey">API Key <span class="field__label-note">可填多个，一行一个或用逗号分隔</span></label>
+          <textarea id="fKey" class="key-input" rows="2" placeholder="${p && p.key_hints && p.key_hints.length ? '留空则保持原有 '+p.key_hints.length+' 个密钥（'+esc(p.key_hints.join(' / '))+'）' : 'sk-… ，每行一个可填多个'}"></textarea>
+          <span class="field__help">留空不修改；启用「单 Key 分别计」后超限会自动跳到下一个 Key，密钥仅存于服务端 config.toml</span></div>
         <div class="field" data-field="color"><label class="field__label">强调色</label>
           <div class="color-picker">
             <div class="color-picker__main">
@@ -1040,6 +1048,7 @@
       name: $('#fName').value.trim(), display_name: $('#fDisplay').value.trim(),
       base_url: $('#fBase').value.trim(), api_key: $('#fKey').value,
       color: colorPicker.hex,
+      api_keys: $('#fKey').value.split(/[,\n\r]+/).map(x => x.trim()).filter(Boolean),
       limit: readLimitEditor($('#providerLimit .limit-editor')).rule,
       model_limits: Object.fromEntries(modelPicker.items.filter(x => x.limit).map(x => [x.id, x.limit])),
       models: modelPicker.fetched ? modelPicker.items.filter(x => x.checked).map(x => x.id) : modelPicker.initial,
@@ -1080,12 +1089,12 @@
             if (p) {
               const res = await put(`/api/providers/${encodeURIComponent(p.id)}`, input);
               if (res === null) { const i = S.providers.findIndex(x => x.id === p.id);
-                const merged = { ...S.providers[i], ...input, api_key: input.api_key || S.providers[i].api_key };
+                const merged = { ...S.providers[i], ...input, api_keys: input.api_keys.length ? input.api_keys : (S.providers[i].api_keys || []) };
                 merged.aliases = merged.models.map(m => `@${merged.name}/${m}`); merged.model_count = merged.models.length;
                 S.providers[i] = merged; offlineHint(); }
             } else {
               const res = await post('/api/providers', input);
-              if (res === null) { const np = { ...input, id:'local'+Date.now(), protocol:'openai', api_key:input.api_key, key_hint:'', aliases:input.models.map(m=>`@${input.name}/${m}`), model_count:input.models.length }; S.providers.push(np); offlineHint(); }
+              if (res === null) { const np = { ...input, id:'local'+Date.now(), protocol:'openai', key_hints:input.api_keys.map(k=>'••••'+k.slice(-4)), aliases:input.models.map(m=>`@${input.name}/${m}`), model_count:input.models.length }; S.providers.push(np); offlineHint(); }
             }
             dirty = false;
             toast(p ? '提供商已更新' : '提供商已添加');

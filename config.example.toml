@@ -26,7 +26,7 @@ id = "qwen"
 name = "qwen"
 display_name = "通义千问"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-api_key = ""
+api_keys = []           # 可填多个：["sk-aaa", "sk-bbb"]，按固定顺序优先并记住当前 Key
 enabled = false
 protocol = "openai"
 color = "#7c6cff"
@@ -39,6 +39,7 @@ window_secs = 60
 max_requests = 10
 window_kind = "sliding"   # sliding | fixed
 metric = "requests"       # requests | tokens
+scope = "per_key"         # shared（整体共享）| per_key（单 Key 分别计）
 # 单模型覆盖，key 为原模型名
 [providers.model_limits."qwen-plus"]
 enabled = true
@@ -46,13 +47,14 @@ window_secs = 60
 max_requests = 5
 window_kind = "fixed"
 metric = "requests"
+scope = "shared"
 
 [[providers]]
 id = "deepseek"
 name = "deepseek"
 display_name = "DeepSeek"
 base_url = "https://api.deepseek.com/v1"
-api_key = ""
+api_keys = []           # 可填多个：["sk-aaa", "sk-bbb"]，按固定顺序优先并记住当前 Key
 enabled = false
 protocol = "openai"
 color = "#4d8dff"
@@ -64,7 +66,7 @@ id = "openai"
 name = "openai"
 display_name = "OpenAI"
 base_url = "https://api.openai.com/v1"
-api_key = ""
+api_keys = []           # 可填多个：["sk-aaa", "sk-bbb"]，按固定顺序优先并记住当前 Key
 enabled = false
 protocol = "openai"
 color = "#38bfa0"

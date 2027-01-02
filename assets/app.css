@@ -469,6 +469,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .limit-editor__row input[type="number"] { width: 92px; }
 .limit-editor__row select { width: 92px; padding: var(--space-2); border-radius: var(--radius-sm); background: var(--color-input-bg); border: 1px solid var(--color-border); font-size: 12px; }
 .limit-editor .field__help.is-error { color: var(--color-danger); }
+.key-input { width: 100%; min-height: 46px; resize: vertical; -webkit-text-security: disc; text-security: disc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.auto-item__quota { white-space: nowrap; padding: 1px 6px; border-radius: var(--radius-pill); background: var(--color-primary-soft); color: var(--color-primary); }
+.auto-item__quota.is-full { background: var(--color-warning-soft); color: var(--color-warning); }
 .model-opt { flex-direction: column; align-items: stretch; gap: 0; padding: 0; }
 .model-opt__main { display: flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-2); }
 .model-opt__main label { display: flex; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; cursor: pointer; }

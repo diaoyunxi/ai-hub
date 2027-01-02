@@ -274,7 +274,7 @@
           </div>
           <div class="auto-cols">
             <div class="card glass auto-col">
-              <div class="card__head"><div><h3>顺序链</h3><p class="card__sub">拖拽排序 · 开关决定是否加入 · 冷却取限流窗口</p></div>
+              <div class="card__head"><div><h3>顺序链</h3><p class="card__sub">拖拽排序 · 开关决定是否加入 · 逐 Key 配额与冷却</p></div>
                 <span class="hint-badge" id="autoChainCount">0 个模型</span></div>
               <div class="auto-list" id="autoChain"></div>
               <div class="empty-state empty-state--sm" id="autoChainEmpty" hidden>
@@ -287,7 +287,7 @@
                 <div class="empty-state__ico">⌕</div><p>暂无可用模型</p><small>先到「添加」页接入提供商并勾选模型</small></div>
             </div>
           </div>
-          <p class="card__sub add-disclaimer">冷却时长取自该模型生效的限流规则窗口（未配置规则时用内置 60 秒兜底），冷却期内后续请求直接从下一个开始。限流计数落盘保留，命中计数与最近一次结果仅在本次进程内存中。</p>
+          <p class="card__sub add-disclaimer">限流规则可在弹窗里选「单 Key 分别计」：每个 API Key 各自一个窗口，某个 Key 本地超限或上游 429 会自动跳到下一个 Key；全部 Key 都不可用时才换模型。冷却时长取限流窗口（未配置规则时用内置 60 秒兜底），限流计数落盘保留，命中计数与最近一次结果仅在本次进程内存中。</p>
         </div>
       </section>
 
@@ -328,7 +328,7 @@
               <li>强调色用色相环与预设点选择，色相 / 饱和度 / 亮度滑块常驻联动；旧配置自定义色会收进预设点</li>
               <li>「提供商与模型」页内分「已添加 / 添加 / Auto 模型」；添加页列出常用提供商与官方 API Key 入口，点卡片打开预填 Base URL 的弹窗</li>
               <li>Auto 顺序链：<code>model: "auto"</code> 按页内拖拽顺序逐个转发；本地限流预判、429 / 5xx / 超时换下一个并按限流窗口冷却</li>
-              <li>限流规则在添加/编辑提供商弹窗配置，支持滑动/固定窗口与请求数/Token 两种计量，计数落盘并显示在 Auto 页</li>
+              <li>限流规则在添加/编辑提供商弹窗配置，支持滑动/固定窗口、请求数/Token 计量与作用域（整体共享 / 单 Key 分别计）；可配置多个 API Key，受限时自动跳过，计数落盘并逐 Key 显示在 Auto 页</li>
             </ul>
           </div>
         </div>
